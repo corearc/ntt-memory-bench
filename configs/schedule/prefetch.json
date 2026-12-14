@@ -1,0 +1,1 @@
+{"name": "prefetch", "interval": 1, "target": "all", "stages": "all", "cross_stage": false}

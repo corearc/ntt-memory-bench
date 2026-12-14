@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DIT NTT · HBM / VRF</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#142c40;font:15px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1200px;margin:auto;padding:26px 24px}h1{font-size:26px;margin:0}h2{font-size:17px;margin:0}p{color:#526677;margin:6px 0 14px}
+section{background:white;border:1px solid #dfe5ed;border-radius:12px;padding:18px 22px;margin:16px 0}
+header,nav,.legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}
+input,button{border:1px solid #cfd9e3;border-radius:6px;background:white;color:#142c40;padding:6px 10px;font:inherit}input{width:100px}
+button{cursor:pointer}button:disabled{opacity:.35;cursor:default}button:hover:enabled{border-color:#12887c}
+.legend{font-size:13px;color:#526677}b{color:#142c40}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}
+#plot{display:flex;gap:4px;overflow-x:auto;margin-top:10px}#plot button{flex:1;min-width:48px;text-align:center;padding:5px 2px;border-color:transparent;font-size:13px}
+#plot button[aria-pressed=true]{background:#eaf3f5;border-color:#13877e}
+.bar{display:flex;flex-direction:column;justify-content:flex-end;height:84px;max-width:32px;margin:4px auto;background:#f0f3f7}
+.tw{background:#e29443}.co{background:#306899}.vr{background:#13877e}.metric{font-size:12px;font-weight:600;color:#13877e}
+#detail{border-top:1px solid #e2e8ee;margin-top:10px;padding-top:10px}
+#table{max-height:480px;overflow:auto}table{width:100%;white-space:nowrap;border-collapse:collapse;text-align:right;font:13px/1.6 ui-monospace,monospace}
+th,td{padding:5px 9px;border-bottom:1px solid #e8edf3}th{position:sticky;top:0;background:#eff4f8;font:600 13px system-ui;z-index:1}
+td:nth-child(3),td:nth-child(4),th:nth-child(3),th:nth-child(4){text-align:left}
+tr[data-op=PREFETCH],tr[data-op=LOAD],tr[data-op=STORE]{background:#fff4e6;color:#924b14}tr[data-op=COMPUTE]{background:#dff3ec;color:#14574d}
+tr:hover{outline:1px solid #81a5b9;outline-offset:-1px}
+small{color:#536879}#status{font-size:14px;margin:10px 0}
+@media(max-width:650px){main{padding:12px}section{padding:12px}h1{font-size:21px}}
+</style>
+<main>
+<header><h1>DIT NTT · HBM 与 VRF</h1><b id="shape"></b></header>
+<p id="intro"></p>
+<section>
+<header><h2>各层 HBM 读写量</h2><div class="legend"><span><i class="co"></i>系数</span><span><i class="tw"></i>Root + Shoup</span><span><i class="vr"></i>VR 峰值（下方数字）</span></div></header>
+<div id="plot"></div><div id="detail"></div>
+</section>
+<section>
+<nav><h2>事件明细</h2><button id="prev">← 上一步</button><label>Step <input id="step" type="number" min="0" value="0"></label><button id="next">下一步 →</button><button id="first">本层首步</button><button id="last">本层末步</button></nav>
+<p id="status" role="status"></p>
+<div id="table"><table>
+<thead><tr><th>Event</th><th>j</th><th>操作</th><th>对象</th><th>VR</th><th>分配 ID</th><th>向量</th><th>起始下标</th><th>地址 B</th><th>字节</th><th>蝶形数</th><th>占用 VR</th></tr></thead>
+<tbody id="events"></tbody></table></div>
+<p><small>橙色行表示整向量 HBM 搬运，绿色行表示计算。VRF_READ / VRF_WRITE 只统计有效元素。分配 ID 是本次 ALLOC 事件号，地址是数据对应的 HBM 字节地址。横向或纵向滚动可查看更多。</small></p>
+</section>
+</main>
+<script>
+const stages = /*STAGES*/, totals = /*TOTALS*/;
+const el = id => document.getElementById(id);
+const fmt = x => Number(x).toLocaleString("en-US");
+const n = 2 ** stages.length, width = totals.vector_bytes/8;
+const maxB = Math.max(...stages.map(s => +s.hbm_read_B + +s.hbm_write_B));
+el('shape').textContent = 'N = '+fmt(n)+'   ·   V = '+width+'   ·   '+totals.register_count+' VR';
+el('intro').textContent = '第 1 次 NTT · 点击柱形选择 Stage，或输入全局 Step 编号。事件按逻辑顺序排列，未模拟时钟。占用含 '+totals.temporary_vr+' 个预留寄存器。';
+el('step').max=n-2;
+for(const s of stages){
+  const button=document.createElement('button');
+  const co=(+s.coeff_loads + +s.coeff_stores)*totals.vector_bytes;
+  const tw=(+s.root_loads + +s.shoup_loads)*totals.vector_bytes;
+  button.title='Stage '+s.stage+' · '+fmt(co+tw)+' B';
+  button.innerHTML='S'+s.stage+'<div class="bar"><div class="tw" style="height:'+100*tw/maxB+'%"></div><div class="co" style="height:'+100*co/maxB+'%"></div></div><span class="metric">'+s.peak_vr+'</span>';
+  button.onclick=()=>show(s.start);
+  el('plot').appendChild(button);
+}
+let current, cache, lines, token=0;
+async function show(i){
+  const request=++token;
+  i=Math.min(n-2, Math.max(0, Math.floor(+i||0)));
+  const s=stages.find(stage=>i<stage.start+Number(stage.blocks));
+  current=s;
+  el('step').value=i;
+  el('prev').disabled=i===0; el('next').disabled=i===n-2;
+  [...el('plot').children].forEach((b,k)=>b.setAttribute('aria-pressed',k==s.stage));
+  el('detail').textContent='Stage '+s.stage+'  ·  '+s.twiddle_policy+'  ·  half = '+fmt(s.half)+'  ·  '+fmt(s.blocks)+' blocks  ·  HBM 读 '+fmt(s.hbm_read_B)+' B，写 '+fmt(s.hbm_write_B)+' B  ·  VR 峰值 '+s.peak_vr;
+  el('events').replaceChildren();
+  el('table').scrollTop=0;
+  el('status').textContent='正在读取本层事件…';
+  if(!s.data){ el('status').textContent='此层超出 --trace 的记录范围。';return; }
+  if(cache!==s){
+    try {
+      const bytes=Uint8Array.from(atob(s.data),c=>c.charCodeAt(0));
+      const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+      const raw=await new Response(stream).text();
+      if(request!==token)return;
+      lines=raw.trimEnd().split('\n');
+      cache=s;
+    }catch(e){el('status').textContent='无法解压，请使用支持 DecompressionStream 的现代浏览器，或直接打开 events.csv。';return;}
+  }
+  let l=0,r=lines.length;
+  while(l<r){
+    const mid=Math.floor((l+r)/2);
+    if(+lines[mid].split(',',5)[4]<i)l=mid+1;else r=mid;
+  }
+  const start=l,records=[];
+  for(;l<lines.length;l++){
+    const row=lines[l].split(',');
+    if(+row[4]!==i)break;
+    records.push(row);
+  }
+  let html='';
+  for(const row of records){
+    html+='<tr data-op="'+row[6]+'">'+[0,5,6,7,8,9,10,11,12,13,14,15].map(k=>'<td>'+(row[k]||'·')+'</td>').join('')+'</tr>';
+  }
+  el('events').innerHTML=html;
+  const clipped=l===lines.length && lines.length<+s.events;
+  el('status').textContent='Stage '+s.stage+'  /  Block '+(i-s.start)+'  /  Step '+i+'  ·  '+fmt(l-start)+' 个事件'+(clipped?'  ·  已达到 --trace 记录上限':'');
+}
+el('prev').onclick=()=>show(+el('step').value-1);
+el('next').onclick=()=>show(+el('step').value+1);
+el('step').onchange=()=>show(el('step').value);
+el('first').onclick=()=>show(current.start);
+el('last').onclick=()=>show(current.start+Number(current.blocks)-1);
+show(0);
+</script>
+</html>

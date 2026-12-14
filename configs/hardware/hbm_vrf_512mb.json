@@ -1,0 +1,17 @@
+{
+  "name": "hbm_vrf_512mb",
+  "element_bits": 64,
+  "vrf": {
+    "vector_length": 64,
+    "register_count": 1048576,
+    "allocation": "shared",
+    "management": "explicit",
+    "temporary_registers": 2,
+    "in_place_update": true
+  },
+  "hbm": {
+    "load_bytes": 512,
+    "store_bytes": 512,
+    "alignment_bytes": 512
+  }
+}
