@@ -1,6 +1,6 @@
 #pragma once
 #include "counters.hpp"
-#include "../steps.hpp"
+#include "../config.hpp"
 #include <fstream>
 
 namespace ntt::vrf {
@@ -54,7 +54,7 @@ struct Output {
         auto [live, temporary, occupied, free] = usage;
         if (e >= limit)
             return;
-        events << e << ',' << id << ',' << sd.stage - 1 << ',' << sd.block << ',' << sd.i() << ','
+        events << e << ',' << id << ',' << sd.stage - 1 << ',' << sd.block << ',' << sd.i(N) << ','
                << j << ',' << op << ',';
         if (!reg) {
             events << ",,,,,";
@@ -63,7 +63,7 @@ struct Output {
                    << ',' << reg->vector * V + offset << ',' << address + offset * 8;
         }
         events << ',' << words * 8 << ',' << butterflies << ',' << occupied << '\n';
-        occupancy << e << ',' << id << ',' << sd.stage - 1 << ',' << sd.i() << ',' << live[coeff]
+        occupancy << e << ',' << id << ',' << sd.stage - 1 << ',' << sd.i(N) << ',' << live[coeff]
                   << ',' << live[root] << ',' << live[shoup] << ',' << temporary << ',' << occupied
                   << ',' << free << '\n';
     }

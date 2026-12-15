@@ -1,6 +1,7 @@
 """Compare both memory backends against the document's global block stream."""
 
 import csv
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -26,8 +27,12 @@ class GlobalPrefetchTests(unittest.TestCase):
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
         cls.root = Path(cls.temp.name)
-        for name in ("configs", "src", "visualization"):
-            shutil.copytree(ROOT / name, cls.root / name)
+        for name in ("configs", "src", "workload", "visualization"):
+            shutil.copytree(
+                ROOT / name,
+                cls.root / name,
+                ignore=shutil.ignore_patterns("study", "study-*", "test-*", "*.zip", "__pycache__"),
+            )
         for name in ("Makefile", "run.py", "settings.py", "measurements.py", "apple.py"):
             shutil.copy(ROOT / name, cls.root / name)
 
@@ -53,14 +58,29 @@ class GlobalPrefetchTests(unittest.TestCase):
         self.assertTrue(read(out / "schedule.json")["policies"][0]["global_prefetch"])
         return out
 
+    def test_original_harness(self):
+        harness = self.root / "workload/workload.hpp"
+        self.assertEqual(
+            hashlib.sha256(harness.read_bytes()).hexdigest(),
+            "87214be871f3fbff08932572ab82542ec80b8f2e1fd9ba980d711dd90bf3a48c",
+        )
+
     def test_reference_counts(self):
         args = ("--workload", "rns_ntt_n1024_l4", "--trace", "3200")
         cpu = self.run_global_prefetch(*args, "--hardware", "generic_cpu")
         vrf = self.run_global_prefetch(*args, "--hardware", "hbm_vrf_512mb")
+        host = self.root / "build/harness/host_workload.hpp"
+        if host.exists():
+            original = (ROOT / "workload/workload.hpp").read_bytes()
+            start = b"// ---- Progress / summary sink"
+            self.assertEqual(host.read_bytes().split(start)[1], original.split(start)[1])
         for file in ["schedule_stages.csv", "schedule_events.csv", "schedule_report.json"]:
             self.assertEqual((cpu / "B1" / file).read_bytes(), (vrf / "B1" / file).read_bytes())
         counters = read(cpu / "B1/schedule_report.json")
         for path in (cpu, vrf):
+            for header in ("workload.hpp", "ntt_kernel.hpp", "memory_primitives.hpp", "Makefile"):
+                rel = Path("workload") / header
+                self.assertEqual((path / "source" / rel).read_bytes(), (ROOT / rel).read_bytes())
             self.assertEqual(read(path / "model.json")["B1"]["schedule_report"], counters)
             self.assertEqual(
                 read(path / "summary.json")["4"]["traffic"]["B1"]["schedule_report"], counters

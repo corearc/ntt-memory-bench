@@ -112,11 +112,12 @@ def snapshot(out, args, w, g, policies, binary, command):
             "README.md",
         )
     ]
-    for folder in ("src", "configs", "tests", "visualization"):
+    for folder in ("src", "workload", "configs", "tests", "visualization"):
         files.extend(
             p
             for p in (ROOT / folder).rglob("*")
-            if p.suffix in (".hpp", ".cpp", ".json", ".py", ".html")
+            if p.suffix in (".hpp", ".cpp", ".json", ".py", ".html", ".sh", ".md")
+            or p.name == "Makefile"
         )
     hashes = {}
     for src in files:

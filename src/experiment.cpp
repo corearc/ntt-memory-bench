@@ -19,15 +19,15 @@ void replay_explicit(const Config &cfg, std::istream &in, Version v) {
     unsigned V = cfg.policy.V;
     ScheduleReport schedule_report(p.global_prefetch && v == Version::B1, limit, V);
     Word stride = Word((N + V - 1) / V) * V * sizeof(Word);
-    Workload::replay(cfg, [&](Word id, Poly &a, const Limb &m) {
+    Rns::replay(cfg, [&](Word id, Poly &a, const Limb &m) {
         auto regions = bind_regions(a, m, (id % cfg.count()) * stride,
                                     (cfg.count() + 2 * (id % cfg.LIMBS)) * stride, stride);
         MemoryModel<vrf::VRF> memory(out, V, id, regions, capacity, temp);
         auto report = [&](unsigned s, const vrf::Counters &stats, const char *policy) {
             out.stage(cfg, id, {s, 0}, V, memory.occupancy(), stats, policy);
         };
-        Workload::run_one<true>(Residency{memory, V, capacity - temp, report}, m.q, V, v, p,
-                                nullptr, &schedule_report);
+        Rns::run_one<true>(Residency{memory, V, capacity - temp, report}, m.q, V, v, p, nullptr,
+                           &schedule_report);
         memory.finish();
     });
     schedule_report.close();
@@ -37,7 +37,7 @@ void replay_explicit(const Config &cfg, std::istream &in, Version v) {
 void check(const Config &cfg, bool dump) {
     auto input_poly = std::make_unique<Poly>(), actual = std::make_unique<Poly>(),
          expected = std::make_unique<Poly>();
-    Sink<Mode::Timing> hooks;
+    ExperimentSink<RunMode::Timing> hooks;
     for (unsigned l = 0; l < cfg.LIMBS; ++l) {
         const auto &m = cfg.limb(l);
         for (unsigned trial = 0; trial < 4; ++trial) {
@@ -54,7 +54,7 @@ void check(const Config &cfg, bool dump) {
             reference(*expected, m);
             for (Version v : {Version::A, Version::B0, Version::B1}) {
                 *actual = *input_poly;
-                Workload::run_one(*actual, m, v, policy_for(cfg, v), hooks);
+                Rns::run_one(*actual, m, v, policy_for(cfg, v), hooks);
                 verify(*actual, *expected, l);
                 if (dump && !trial && !l && v == Version::A)
                     for (auto x : *actual)
@@ -72,7 +72,7 @@ class Bench {
     std::vector<Poly> original, a, expected;
     std::vector<Word> sweep;
     unsigned REPS;
-    Sink<Mode::Timing> hooks;
+    ExperimentSink<RunMode::Timing> hooks;
 
 public:
     Bench(const Config &config, unsigned mib, unsigned repeat)
@@ -89,15 +89,15 @@ public:
                 reference(expected[t], cfg.limb(t));
     }
 
-    template <Mode mode> void sample(Version v, const char *name, unsigned round, bool first) {
+    template <RunMode mode> void sample(Version v, const char *name, unsigned round, bool first) {
         auto p = policy_for(cfg, v);
-        Sink<mode> sink;
+        ExperimentSink<mode> sink;
         std::vector<Stamps> times;
-        if constexpr (mode == Mode::Stage)
+        if constexpr (mode == RunMode::Stage)
             times.resize(REPS * a.size());
         a = original;
         if (sweep.empty()) {
-            Workload::run(cfg, a, v, p, REPS, hooks, times);
+            Rns::run(cfg, a, v, p, REPS, hooks, times);
             a = original;
         } else {
             const volatile Word *data = sweep.data();
@@ -106,7 +106,7 @@ public:
         }
         std::atomic_signal_fence(std::memory_order_seq_cst);
         auto start = Clock::now();
-        Workload::run(cfg, a, v, p, REPS, sink, times);
+        Rns::run(cfg, a, v, p, REPS, sink, times);
         auto end = Clock::now();
         std::atomic_signal_fence(std::memory_order_seq_cst);
         if (first)
@@ -127,13 +127,13 @@ public:
                 Version v = b && pipeline ? Version::B1 : Version::A;
                 auto p = policy_for(cfg, v);
                 a = original;
-                Workload::run(cfg, a, v, p, REPS, hooks, unused);
+                Rns::run(cfg, a, v, p, REPS, hooks, unused);
                 a = original;
                 if (b)
                     os_signpost_interval_begin(log, tag, "NTT_B");
                 else
                     os_signpost_interval_begin(log, tag, "NTT_A");
-                Workload::run(cfg, a, v, p, REPS, hooks, unused);
+                Rns::run(cfg, a, v, p, REPS, hooks, unused);
                 if (b)
                     os_signpost_interval_end(log, tag, "NTT_B");
                 else
@@ -170,9 +170,9 @@ void measure(const Config &cfg, const std::string &action, std::istream &in) {
             if (!(mask & (1u << k)) || (first && int(k) != slot))
                 continue;
             if (action == "stage")
-                b.sample<Mode::Stage>(versions[k], names[k], r, first);
+                b.sample<RunMode::Stage>(versions[k], names[k], r, first);
             else
-                b.sample<Mode::Timing>(versions[k], names[k], r, first);
+                b.sample<RunMode::Timing>(versions[k], names[k], r, first);
         }
 }
 } // namespace ntt
@@ -195,7 +195,7 @@ int workload_main(int argc, char **argv) {
             throw std::invalid_argument("unknown version");
         Version v = name == "A" ? Version::A : name == "B0" ? Version::B0 : Version::B1;
         if (argc == 3) {
-            Sink<Mode::Report> monitor(cfg, in);
+            ExperimentSink<RunMode::Report> monitor(cfg, in);
             monitor.execute(v);
             monitor.report(std::cout);
         } else if (std::string(argv[3]) == "explicit") {

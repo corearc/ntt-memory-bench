@@ -1,5 +1,5 @@
 #pragma once
-#include "../steps.hpp"
+#include "../config.hpp"
 #include <fstream>
 
 namespace ntt {
@@ -12,6 +12,7 @@ class ScheduleReport {
              hit_buf = 0;
     };
     std::array<Counters, LOGN> stats{};
+    Counters previous{};
     std::ofstream stages, events;
     Word id = 0, serial = 0, limit;
     unsigned V;
@@ -20,8 +21,8 @@ class ScheduleReport {
                bool initial = false) {
         if (serial >= limit)
             return;
-        events << serial++ << ',' << id << ',' << op << ',' << from.i() << ',' << from.stage << ','
-               << from.block << ',' << target.i() << ',' << target.stage << ',' << target.block
+        events << serial++ << ',' << id << ',' << op << ',' << from.i(N) << ',' << from.stage << ','
+               << from.block << ',' << target.i(N) << ',' << target.stage << ',' << target.block
                << ',' << (target.half() <= V ? "A" : "B") << ',' << tw << ',' << initial << '\n';
     }
 
@@ -59,23 +60,34 @@ public:
     void exec(StepDesc sd) {
         auto &c = stats[sd.stage - 1];
         ++c.steps;
-        c.loads += 2;
         event("EXEC", sd, sd);
     }
-    void butterfly(StepDesc sd, bool cached) {
-        auto &c = stats[sd.stage - 1];
-        ++c.butterflies;
-        if (sd.half() > V)
-            ++(cached ? c.hit_buf : c.tw_loads);
+
+    // Execution counts come from the shared kernel. ISSUE is attributed to
+    // its target stage, so that count cannot use the issuing stage's delta.
+    template <class KernelCounters> void end_stage(unsigned stage, const KernelCounters &total) {
+        auto &c = stats[stage - 1];
+        c.loads = total.data_loads - previous.loads;
+        c.stores = total.data_stores - previous.stores;
+        c.butterflies = total.butterflies - previous.butterflies;
+        c.tw_loads = total.tw_loads - previous.tw_loads;
+        c.hit_buf = total.tw_loads_hit_buf - previous.hit_buf;
+        previous.loads = total.data_loads;
+        previous.stores = total.data_stores;
+        previous.butterflies = total.butterflies;
+        previous.tw_loads = total.tw_loads;
+        previous.hit_buf = total.tw_loads_hit_buf;
     }
-    void store_pair(StepDesc sd) { stats[sd.stage - 1].stores += 2; }
-    void epilogue() {
+    template <class KernelCounters> void epilogue(const KernelCounters &total) {
+        if (total.prefetch_issued != kSteps.count() || total.prefetch_stalls)
+            throw std::logic_error("global prefetch counters disagree");
+        previous = {};
         auto last = kSteps[kSteps.count() - 1];
         event("EPILOGUE", last, last);
         for (unsigned s = 1; s <= LOGN; ++s) {
             auto &c = stats[s - 1];
             if (c.steps != kSteps.count(s) || c.issued != c.steps || c.checks != c.steps ||
-                c.stores != 2 * c.steps)
+                c.loads != 2 * c.steps || c.stores != 2 * c.steps)
                 throw std::logic_error("incomplete global prefetch schedule");
             stages << id << ',' << s << ',' << (StepDesc{s, 0}.half() <= V ? "A" : "B") << ','
                    << c.steps << ',' << c.issued << ',' << c.prologue << ',' << c.cross << ','

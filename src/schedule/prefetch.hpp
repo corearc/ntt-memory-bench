@@ -1,43 +1,19 @@
 #pragma once
 #include "baseline.hpp"
-#include <type_traits>
 namespace ntt {
-struct PhaseA {};
-struct PhaseB {};
 template <class Base> class PrefetchSchedule : public Base {
     const Policy &p;
     bool active = false;
     unsigned next = 0, end = 0;
 
-    void prefetch_operand_pair(StepDesc from, StepDesc sd) {
-        unsigned half = sd.half(), lo = 2 * half * sd.block;
-        this->hint(from, sd, Object::coeff, lo);
-        this->hint(from, sd, Object::coeff, lo + half);
-    }
-    void prefetch_twiddle(StepDesc from, StepDesc sd, unsigned j) {
-        unsigned k = sd.half() + j;
-        if (p.root)
-            this->hint(from, sd, Object::root, k);
-        if (p.shoup)
-            this->hint(from, sd, Object::shoup, k);
-    }
-    template <class Phase> void issue_one(StepDesc from, StepDesc sd) {
-        if (p.operands)
-            prefetch_operand_pair(from, sd);
-        if (sd.block != 0 || !(p.root || p.shoup))
-            return;
-        if constexpr (std::is_same_v<Phase, PhaseA>) {
-            prefetch_twiddle(from, sd, 0);
-        } else {
-            for (unsigned j = 0; j < sd.half(); j += p.V)
-                prefetch_twiddle(from, sd, j);
-        }
-    }
+    // Unlike global prefetch, the selected table entries are requested
+    // even in Phase B, independently of the harness twiddle-buffer stub.
     void issue(StepDesc from, StepDesc sd) {
-        if (sd.half() <= p.V)
-            issue_one<PhaseA>(from, sd);
-        else
-            issue_one<PhaseB>(from, sd);
+        if (p.operands)
+            prefetch_operand_pair(*this, from, sd);
+        if (sd.block == 0 && (p.root || p.shoup))
+            for (unsigned j = 0; j < sd.half(); j += p.V)
+                prefetch_twiddle(*this, from, sd, j, p.root, p.shoup);
     }
 
 public:
@@ -50,7 +26,7 @@ public:
     }
     void fill_window(unsigned first, unsigned last) {
         const StepDesc start{first, 0};
-        const unsigned begin = start.i();
+        const unsigned begin = start.i(N);
         end = last == LOGN ? kSteps.count() : N - (N >> last);
         next = begin;
         if (!p.D) {
@@ -64,7 +40,7 @@ public:
     }
     void step(StepDesc sd) {
         Base::step(sd);
-        if (active && next < end && next == sd.i() + p.D) {
+        if (active && next < end && next == sd.i(N) + p.D) {
             issue(sd, kSteps[next]);
             next += p.interval;
         }

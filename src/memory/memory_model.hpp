@@ -1,8 +1,7 @@
 #pragma once
-#include "../math.hpp"
+#include "../config.hpp"
 
 namespace ntt {
-enum class Object : unsigned { coeff, root, shoup };
 enum class Op { load, store, prefetch };
 inline constexpr const char *names[]{"coeff", "root", "shoup"};
 

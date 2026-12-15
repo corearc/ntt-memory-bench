@@ -1,10 +1,10 @@
 #pragma once
-#include "../workload.hpp"
+#include "../rns.hpp"
 #include "../memory/cache.hpp"
 #include <fstream>
 
 namespace ntt {
-template <> struct Sink<Mode::Report> {
+template <> struct ExperimentSink<RunMode::Report> {
 private:
     Cache cache;
     std::array<std::array<Counters, object_count>, LOGN> stats{};
@@ -35,8 +35,8 @@ private:
                 return Word(s.stage - 1) * (N / 2) + s.block * s.half();
             };
             trace << serial << ',' << id << ',' << from.stage - 1 << ',' << from.block << ','
-                  << from.i() << ',' << action << ',' << names[unsigned(object)] << ',' << index
-                  << ',' << addr << ',' << use.stage - 1 << ',' << use.i() << ','
+                  << from.i(N) << ',' << action << ',' << names[unsigned(object)] << ',' << index
+                  << ',' << addr << ',' << use.stage - 1 << ',' << use.i(N) << ','
                   << completed(use) - completed(from) << ',';
             if (!cache.depth())
                 trace << "NA";
@@ -50,7 +50,7 @@ private:
     }
 
 public:
-    Sink(const Config &conf, std::istream &in) : cache(in), cfg(conf) {
+    ExperimentSink(const Config &conf, std::istream &in) : cache(in), cfg(conf) {
         if (!(in >> coeff_base >> table_base >> cold >> trace_limit))
             throw std::invalid_argument("invalid replay parameters");
         for (auto &stage : stats)
@@ -79,11 +79,11 @@ public:
             per << ",model_memory_read_B,model_memory_write_B";
         per << '\n';
         std::array<Word, 5> previous{};
-        Workload::replay(cfg, [&](Word index, Poly &a, const Limb &limb) {
+        Rns::replay(cfg, [&](Word index, Poly &a, const Limb &limb) {
             id = index;
             if (cold && id)
                 cache.reset();
-            Workload::run_one(a, limb, v, p, *this, nullptr, &schedule_report);
+            Rns::run_one(a, limb, v, p, *this, nullptr, &schedule_report);
             std::array<Word, 5> total{};
             for (auto &stage : stats)
                 for (auto &x : stage) {

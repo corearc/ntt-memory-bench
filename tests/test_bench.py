@@ -29,8 +29,12 @@ class BenchTests(unittest.TestCase):
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
         cls.root = Path(cls.temp.name)
-        for name in ("configs", "src", "visualization"):
-            shutil.copytree(ROOT / name, cls.root / name)
+        for name in ("configs", "src", "workload", "visualization"):
+            shutil.copytree(
+                ROOT / name,
+                cls.root / name,
+                ignore=shutil.ignore_patterns("study", "study-*", "test-*", "*.zip", "__pycache__"),
+            )
         for name in ("Makefile", "run.py", "settings.py", "measurements.py", "apple.py"):
             shutil.copy(ROOT / name, cls.root / name)
 

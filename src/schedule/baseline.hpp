@@ -1,5 +1,4 @@
 #pragma once
-#include "../ntt_kernel.hpp"
 #include "../memory/memory_model.hpp"
 
 namespace ntt {
@@ -27,8 +26,6 @@ public:
     void hint(StepDesc from, StepDesc target, Object obj, unsigned index) {
         mem.hint(from, target, obj, index);
     }
-    void prologue() {}
-    void epilogue() {}
     void begin_stage(unsigned) {}
     void step(StepDesc) {}
     Operands load(Chunk c) {

@@ -1,13 +1,24 @@
 #pragma once
-#include "math.hpp"
+#include "../workload/ntt_kernel.hpp"
+#include <vector>
 #include <chrono>
 #include <string>
 #include <iostream>
 
 namespace ntt {
+#ifndef LOG_POINTS
+#define LOG_POINTS 16
+#endif
+inline constexpr unsigned LOGN = LOG_POINTS;
+static_assert(LOGN >= 1 && LOGN <= 17);
+inline constexpr unsigned N = 1u << LOGN;
+inline constexpr std::size_t bytes = N * sizeof(Word);
+using Poly = std::array<Word, N>;
+using Limb = LimbTables<N>;
+inline constexpr auto &kSteps = ::step_stream<N, LOGN>;
 using Clock = std::chrono::steady_clock;
 using Stamps = std::array<Clock::time_point, LOGN + 1>;
-enum class Mode { Timing, Report, Stage };
+enum class RunMode { Timing, Report, Stage };
 enum class Version { A, B0, B1 };
 inline auto ns(Clock::time_point from, Clock::time_point to) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(to - from).count();

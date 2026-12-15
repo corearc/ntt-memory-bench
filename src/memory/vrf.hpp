@@ -1,4 +1,5 @@
 #pragma once
+#include "hbm.hpp"
 #include "../statistics/trace.hpp"
 
 namespace ntt::vrf {
@@ -8,7 +9,7 @@ class VRF {
     Output &out;
     const unsigned V, capacity, temporary, vectors, slots;
     const Word id;
-    Regions regions;
+    HBM hbm;
     std::vector<Register> regs;
     std::vector<Word> values;
     std::vector<unsigned> free_ids, resident;
@@ -19,7 +20,6 @@ class VRF {
     Counters stats;
 
     unsigned key(unsigned obj, unsigned vec) const { return obj * vectors + vec; }
-    Word address(unsigned obj, unsigned vec) const { return regions[obj].base + Word(vec) * V * 8; }
     unsigned occupied() const { return slots - free_ids.size(); }
     Word *lanes(unsigned r) {
         const auto offset = std::size_t(r - temporary) * V;
@@ -29,7 +29,8 @@ class VRF {
     }
     [[noreturn]] void fail(const std::string &why) const {
         throw std::runtime_error(why + " at NTT " + std::to_string(id) + ", stage " +
-                                 std::to_string(sd.stage - 1) + ", step " + std::to_string(sd.i()));
+                                 std::to_string(sd.stage - 1) + ", step " +
+                                 std::to_string(sd.i(N)));
     }
 
     void event(const char *op, unsigned r, unsigned offset = 0, unsigned words = 0,
@@ -38,7 +39,7 @@ class VRF {
         stats.peak = std::max<Word>(stats.peak, occupied());
         auto *reg = r == capacity ? nullptr : &regs.at(r);
         out.event({id, sd, j, V}, {live, temporary, occupied(), capacity - occupied()}, op, r, reg,
-                  reg ? address(reg->object, reg->vector) : 0, offset, words, butterflies);
+                  reg ? hbm.address(reg->object, reg->vector) : 0, offset, words, butterflies);
     }
     void use(unsigned r, unsigned index, unsigned count, bool write) {
         auto &reg = regs.at(r);
@@ -49,7 +50,7 @@ class VRF {
         reg.last = out.serial;
         auto &u = reuse[key(reg.object, reg.vector)];
         if (write) {
-            if (!regions[reg.object].destination)
+            if (!hbm.writable(reg.object))
                 fail("write to read-only region");
             reg.dirty = true;
             ++reg.writes;
@@ -69,7 +70,7 @@ public:
     VRF(Output &o, unsigned width, Word ntt, Regions backing, unsigned registers, unsigned temp)
         : out(o), V(width), capacity(registers), temporary(temp), vectors((N + V - 1) / V),
           slots(std::min(capacity, temporary + unsigned(backing.size()) * vectors)), id(ntt),
-          regions(backing), regs(slots), values(std::size_t(slots - temporary) * V),
+          hbm(backing, V), regs(slots), values(std::size_t(slots - temporary) * V),
           resident(backing.size() * vectors, capacity), reuse(backing.size() * vectors) {
         // No transform can hold more than all three arrays. Use low IDs first.
         for (unsigned r = slots; r > temporary; --r)
@@ -86,7 +87,7 @@ public:
     }
     unsigned load(Object object, unsigned index, bool prefetch = false) {
         unsigned obj = unsigned(object);
-        if (obj >= regions.size() || index >= N)
+        if (obj >= object_count || index >= N)
             fail("invalid HBM address");
         unsigned vec = index / V, k = key(obj, vec);
         if (resident[k] != capacity)
@@ -107,10 +108,7 @@ public:
         ++stats.allocations;
         event("ALLOC", r);
 
-        const Word *src = regions[obj].source;
-        const unsigned start = vec * V, valid = std::min(V, N - start);
-        std::copy_n(src + start, valid, lanes(r));
-        std::fill(lanes(r) + valid, lanes(r) + V, 0);
+        hbm.load(obj, vec, lanes(r));
         reg.valid = true;
         reg.load = out.serial;
         ++reuse[k].loads;
@@ -131,7 +129,7 @@ public:
         auto r = lookup(obj, index);
         use(r, index, count, false);
         auto ptr = lanes(r) + index % V;
-        return {ptr, regions[unsigned(obj)].destination ? ptr : nullptr, 0};
+        return {ptr, hbm.writable(unsigned(obj)) ? ptr : nullptr, 0};
     }
     void write(Object obj, unsigned index, unsigned count) {
         use(lookup(obj, index), index, count, true);
@@ -142,10 +140,9 @@ public:
     }
     void store(unsigned r) {
         auto &reg = regs.at(r);
-        if (!reg.valid || !regions[reg.object].destination || !reg.dirty)
+        if (!reg.valid || !hbm.writable(reg.object) || !reg.dirty)
             fail("invalid HBM store");
-        unsigned start = reg.vector * V;
-        std::copy_n(lanes(r), std::min(V, N - start), regions[reg.object].destination + start);
+        hbm.store(reg.object, reg.vector, lanes(r));
         reg.dirty = false;
         reg.store = out.serial;
         ++stats.stores;
@@ -162,7 +159,7 @@ public:
         free_ids.push_back(r);
         --live[reg.object];
         ++stats.releases;
-        out.record_lifetime(id, r, reg, address(reg.object, reg.vector));
+        out.record_lifetime(id, r, reg, hbm.address(reg.object, reg.vector));
         event("RELEASE", r);
     }
 
@@ -175,12 +172,12 @@ public:
     void finish() {
         if (occupied() != temporary)
             fail("leaked register");
-        for (unsigned obj = coeff; obj < regions.size(); ++obj) {
+        for (unsigned obj = coeff; obj < object_count; ++obj) {
             for (unsigned vec = 0; vec < vectors; ++vec) {
                 auto &u = reuse[key(obj, vec)];
                 if (!u.loads)
                     continue;
-                out.record_reuse(id, obj, vec, address(obj, vec), u);
+                out.record_reuse(id, obj, vec, hbm.address(obj, vec), u);
             }
         }
     }

@@ -35,7 +35,7 @@ public:
     // Reserve the entire baseline working set. Early copies occupy spare
     // registers only and are charged exactly once, at the issuing step.
     void hint(StepDesc from, StepDesc target, Object obj, unsigned index) {
-        if (from.i() == target.i() || pending.size() >= lookahead || mem.contains(obj, index))
+        if (from.i(N) == target.i(N) || pending.size() >= lookahead || mem.contains(obj, index))
             return;
         bool cross = from.stage != target.stage;
         if (cross) {
