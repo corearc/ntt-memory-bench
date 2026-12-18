@@ -7,11 +7,25 @@ namespace ntt {
 template <class Memory> class Baseline {
 protected:
     Memory &mem;
-    template <bool LowFirst> Operands operands(Chunk c) {
-        auto w = mem.read(Object::root, c.tw, c.count);
-        auto ratio = mem.read(Object::shoup, c.tw, c.count);
+    template <bool Explicit> Operands operands(Chunk c) {
+        const Word *w, *ratio;
+        if constexpr (montgomery) {
+            w = mem.read(Object::root, c.tw, c.count);
+            ratio = nullptr;
+        } else if constexpr (Explicit && interleaved) {
+            if (mem.paired()) {
+                w = mem.read(Object::twiddle, 2 * c.tw, 2 * c.count);
+                ratio = w + 1;
+            } else {
+                w = mem.read(Object::root, c.tw, 1);
+                ratio = mem.read(Object::shoup, c.tw, 1);
+            }
+        } else {
+            w = mem.read(Object::root, c.tw, c.count);
+            ratio = mem.read(Object::shoup, c.tw, c.count);
+        }
         Word *x, *y;
-        if constexpr (LowFirst) {
+        if constexpr (Explicit) {
             x = mem.edit(Object::coeff, c.lo, c.count);
             y = mem.edit(Object::coeff, c.hi, c.count);
         } else {

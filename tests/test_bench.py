@@ -56,12 +56,32 @@ class BenchTests(unittest.TestCase):
 
     def dense(self, out):
         w = read(out / "workload.json")
-        binary = self.root / "build/harness" / f"ntt-{w['N'].bit_length() - 1}"
+        suffix = "" if w["layout"] == "single" else "-" + w["layout"]
+        binary = self.root / "build/harness" / f"ntt-{w['N'].bit_length() - 1}{suffix}"
         params = settings.parameters(w, read(out / "prefetch.json"))
         return subprocess.check_output([binary, "dense"], input=params.encode())
 
     def test_default_regression(self):
+        out = self.bench("--model", "configs/generic_cpu.json",
+                         "--prefetch", "configs/prefetch/stage15.json")
+        meta = read(out / "metadata.json")
+        self.assertEqual((meta["modmul"], meta["layout"]), ("montgomery", "single"))
+        self.assertEqual(meta["table_payload_bytes"], 65536 * 8)
+        self.assertEqual(meta["coefficient_domain"], "ordinary")
+        self.assertEqual(meta["twiddle_domain"], "montgomery")
+        model = read(out / "model.json")
+        self.assertEqual(model["A"]["logical_read_B"], 12 * 2**20)
+        self.assertEqual(model["A"]["logical_write_B"], 8 * 2**20)
+        self.assertEqual(model["B1"]["prefetch_issued"], 4096)
+        self.assertEqual({r["object"] for r in rows(out / "B1/stages.csv")}, {"coeff", "root"})
+        self.assertEqual(
+            hashlib.sha256(self.dense(out)).hexdigest(),
+            "36e6fae89e6bf0dd0b4ca238ed4098378d75a34cb7fd2e2a40e52f31f804bcb7",
+        )
+
+    def test_shoup_regression(self):
         out = self.bench(
+            "--modmul", "shoup",
             "--model", "configs/generic_cpu.json", "--prefetch", "configs/prefetch/stage15.json"
         )
         self.assertEqual(
@@ -93,6 +113,35 @@ class BenchTests(unittest.TestCase):
         for r in rows(out / "A/stages.csv"):
             size = 524288 if r["object"] == "coeff" else 262144
             self.assertEqual(int(r["logical_read_B"]), size)
+
+    def test_twiddle_layout_addresses(self):
+        args = ["--N", "16", "--L", "2", "--C", "2", "--trace", "--V", "4",
+                "--model", "configs/generic_cpu.json", "--prefetch-target", "twiddle",
+                "--native", "--pairs", "2"]
+        single = self.bench(*args, "--modmul", "montgomery")
+        soa = self.bench(*args, "--layout", "soa")
+        aos = self.bench(*args, "--layout", "aos")
+        self.assertEqual(self.dense(single), self.dense(soa))
+        self.assertEqual(self.dense(soa), self.dense(aos))
+        for layout, out in (("single", single), ("soa", soa), ("aos", aos)):
+            self.assertEqual(read(out / "metadata.json")["layout"], layout)
+            self.assertEqual(rows(out / "comparison.csv")[0]["layout"], layout)
+            trace = rows(out / "B1/events.csv")
+            self.assertTrue(any(e["op"] == "PF" for e in trace))
+            for e in trace:
+                i, k = int(e["ntt"]), int(e["index"])
+                if e["object"] == "coeff":
+                    addr = (i * 16 + k) * 8
+                elif layout == "single":
+                    self.assertEqual(e["object"], "root")
+                    addr = (64 + (i % 2) * 16 + k) * 8
+                else:
+                    s = int(e["object"] == "shoup")
+                    offset = k + 16 * s if layout == "soa" else 2 * k + s
+                    addr = (64 + (i % 2) * 32 + offset) * 8
+                self.assertEqual(int(e["address_B"]), addr)
+            first = rows(out / "A/events.csv")[:2]
+            self.assertEqual(first[1]["model_source"], "L1" if layout == "aos" else "memory")
 
     def test_small_direct_polynomial(self):
         (self.root / "tiny.json").write_text('{"N":8,"L":2,"moduli":[17,97],"seed":1}')
@@ -132,6 +181,7 @@ class BenchTests(unittest.TestCase):
 
     def test_cross_stage_and_sweep(self):
         out = self.bench(
+            "--modmul", "shoup",
             "--N",
             "8",
             "--prefetch-stages",
@@ -220,6 +270,7 @@ class BenchTests(unittest.TestCase):
 
     def test_cache_lifetime_and_batch(self):
         args = (
+            "--modmul", "shoup",
             "--N",
             "4096",
             "--L",
@@ -256,8 +307,8 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(len(rows(out / "B1/events.csv")), 20)
         self.assertGreater(t["model_memory_write_B"], 0)
         # Steps 0,3,...,60 each prefetch two operands. Among these,
-        # steps 0,48,60 also start a stage and request Root and Shoup.
-        self.assertEqual(t["prefetch_issued"], 21 * 2 + 3 * 2)
+        # steps 0,48,60 also start a stage and request a Montgomery root.
+        self.assertEqual(t["prefetch_issued"], 21 * 2 + 3)
         for level in ("L1", "L2"):
             for kind in ("sw", "next"):
                 key = f"model_{level}_{kind}_"
@@ -295,6 +346,9 @@ class BenchTests(unittest.TestCase):
 
     def test_invalid_settings(self):
         for options in (
+            ["--layout", "aos", "--modmul", "montgomery"],
+            ["--layout", "single", "--modmul", "shoup"],
+            ["--prefetch-target", "shoup"],
             ["--N", "7"],
             ["--V", "3"],
             ["--prefetch-stages", "16"],

@@ -18,6 +18,10 @@ def parse():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("kernel", choices=["baseline", "prefetch_v1"], nargs="?")
     p.add_argument("--workload", help="single_ntt, rns_ntt, rns_ntt_n1024_l4 or JSON path")
+    p.add_argument("--modmul", type=str.lower, choices=["montgomery", "shoup"],
+                   help="modular multiplication (default: montgomery)")
+    p.add_argument("--layout", type=str.lower, choices=["single", "soa", "aos"],
+                   help="single Montgomery table (default), or Shoup fields in soa/aos order")
     p.add_argument("--schedule", help="baseline, prefetch, global_prefetch or JSON path")
     for k in "NLCB":
         p.add_argument("--" + k, type=int)
@@ -52,6 +56,8 @@ def parse():
     p.add_argument("--native", action="store_true")
     p.add_argument("--stage-profile", action="store_true")
     p.add_argument("--hardware", help="hardware profile name or path, apple for legacy PMU capture")
+    p.add_argument("--cycles", choices=["serial", "pipeline"],
+                   help="simulate Montgomery baseline cycles (default hardware: hbm_vrf_512mb)")
     p.add_argument("--reps", type=int, help="global_prefetch repetitions per replay or CPU sample")
     p.add_argument("--pairs", type=int, default=100)
     p.add_argument("--modes", nargs="+", choices=["warm", "sweep", "first"], default=["warm"])
@@ -59,6 +65,11 @@ def parse():
     p.add_argument("--check", action="store_true", help="only run four input checks per limb")
     args = p.parse_args()
     args.schedule_options = settings.schedule(args)
+    if args.cycles:
+        if args.kernel != "baseline" or args.logical or args.check or args.hardware == "apple":
+            p.error("--cycles requires HBM/VRF baseline without prefetch")
+        if not args.hardware and not args.model:
+            args.hardware = "hbm_vrf_512mb"
     if args.reps is not None:
         if args.kernel != "global_prefetch" or args.check:
             p.error("--reps requires global_prefetch replay or timing")
@@ -95,9 +106,10 @@ def parse():
 
 def build(w):
     log = w["N"].bit_length() - 1
-    cmd = ["make", "-B", f"LOG_N={log}"]
+    cmd = ["make", "-B", f"LOG_N={log}", f"LAYOUT={w['layout']}"]
     command = subprocess.check_output(cmd, cwd=ROOT, text=True)
-    return ROOT / f"build/harness/ntt-{log}", command
+    suffix = "" if w["layout"] == "single" else "-" + w["layout"]
+    return ROOT / f"build/harness/ntt-{log}{suffix}", command
 
 
 def snapshot(out, args, w, g, policies, binary, command):
@@ -144,13 +156,17 @@ def snapshot(out, args, w, g, policies, binary, command):
             host=platform.platform(),
             options=vars(args),
             algorithm="radix-2 DIT negacyclic",
+            modmul=w["modmul"],
+            coefficient_domain="ordinary",
+            twiddle_domain="montgomery" if w["modmul"] == "montgomery" else "ordinary",
+            layout=w["layout"],
             input_order="bit-reversed",
             output_order="natural",
             ntt_count=runs,
             steps=runs * (w["N"] - 1),
             butterflies=runs * w["N"] // 2 * (w["N"].bit_length() - 1),
             coeff_bytes=total * w["N"] * 8,
-            table_payload_bytes=w["L"] * w["N"] * 16,
+            table_payload_bytes=w["L"] * w["N"] * settings.twiddle_words(w) * 8,
             build=command,
             sources=hashes,
             executable_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
@@ -171,7 +187,13 @@ def main():
     w = settings.workload(args)
     g = settings.geometry(args.model, w)
     p = settings.policy(args, w["N"], g)
+    if w["modmul"] == "montgomery" and p["target"] == "shoup":
+        raise ValueError("no Shoup table in Montgomery mode, use --prefetch-target twiddle")
     vrf = "vrf" in g
+    if args.cycles and (not vrf or w["modmul"] != "montgomery"):
+        raise ValueError("--cycles requires the HBM/VRF Montgomery kernel")
+    if args.cycles and "timing" not in g:
+        raise ValueError("--cycles requires a timing section in the hardware profile")
     if vrf:
         if args.native or args.stage_profile or args.hardware or args.cache_scope != "workload":
             raise ValueError("HBM/VRF runs without CPU timing, PMU or cache options")
@@ -195,7 +217,7 @@ def main():
     settings.bounded("trace", args.trace, 0, 2**63 - 1)
     settings.bounded("sweep-mib", args.sweep_mib, 1, 1024)
     variants = ["A"] if args.kernel == "baseline" else ["A", "B0", "B1"]
-    print("NTT", *(f"{k}={w[k]}" for k in "NLCB"), flush=True)
+    print("NTT", *(f"{k}={w[k]}" for k in ("N", "L", "C", "B", "modmul", "layout")), flush=True)
     binary, command = build(w)
     for policy in policies:
         subprocess.run(
@@ -209,7 +231,7 @@ def main():
         / (
             datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
             + "-"
-            + ("hbm_vrf" if vrf else args.kernel)
+            + ("cycles-" + args.cycles if args.cycles else "hbm_vrf" if vrf else args.kernel)
         )
     )
     out.mkdir(parents=True)
@@ -241,7 +263,7 @@ def main():
                 if vrf and len(variants) == 1:
                     continue
                 t = mem.get(v, {})
-                row = dict(distance=distance, mode=mode, version=v)
+                row = dict(modmul=w["modmul"], layout=w["layout"], distance=distance, mode=mode, version=v)
                 for key in (
                     "logical_read_B",
                     "logical_write_B",

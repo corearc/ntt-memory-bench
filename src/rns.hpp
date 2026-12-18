@@ -22,7 +22,7 @@ template <class Schedule, bool Global, bool Reporting> struct ExperimentPrimitiv
     // Neither inserts the standalone study's two timestamp reads per block.
     static constexpr bool time_steps = false;
     Schedule &schedule;
-    Word q;
+    const Limb &tables;
     unsigned V, D, width;
     Stamps *stamps;
     ScheduleReport *observer;
@@ -76,32 +76,32 @@ struct Rns {
         MemoryModel<DirectMemory<M>> memory(data, limb, sink);
         // Keep the scalar source-order CPU trace. Native code may vectorize.
         unsigned width = M == RunMode::Report ? 1 : p.V;
-        run_one<M == RunMode::Report>(Baseline{memory}, limb.q, width, v, p, stamps,
+        run_one<M == RunMode::Report>(Baseline{memory}, limb, width, v, p, stamps,
                                       schedule_report);
     }
 
     template <bool Reporting, class Base>
-    static void run_one(Base base, Word q, unsigned width, Version v, const Policy &p,
+    static void run_one(Base base, const Limb &limb, unsigned width, Version v, const Policy &p,
                         Stamps *stamps = nullptr, ScheduleReport *schedule_report = nullptr) {
         if (v == Version::A) {
-            invoke<false, Reporting>(base, q, width, p, stamps, schedule_report);
+            invoke<false, Reporting>(base, limb, width, p, stamps, schedule_report);
         } else if (p.global_prefetch && v == Version::B1) {
-            invoke<true, Reporting>(base, q, width, p, stamps, schedule_report);
+            invoke<true, Reporting>(base, limb, width, p, stamps, schedule_report);
         } else {
             PrefetchSchedule<Base> schedule(p, std::move(base));
-            invoke<false, Reporting>(schedule, q, width, p, stamps, schedule_report);
+            invoke<false, Reporting>(schedule, limb, width, p, stamps, schedule_report);
         }
     }
 
     template <bool Global, bool Reporting, class Schedule>
-    static void invoke(Schedule &schedule, Word q, unsigned width, const Policy &p, Stamps *stamps,
+    static void invoke(Schedule &schedule, const Limb &limb, unsigned width, const Policy &p, Stamps *stamps,
                        ScheduleReport *report) {
         using Memory = ExperimentPrimitives<Schedule, Global, Reporting>;
         using Kernel = NttKernelImpl<Transform, Memory>;
         if constexpr (Memory::trace)
             if (!report)
                 throw std::logic_error("missing schedule observer");
-        Memory memory{schedule, q, p.V, p.D, width, stamps, report};
+        Memory memory{schedule, limb, p.V, p.D, width, stamps, report};
         typename Kernel::Counters counters{{memory}};
         constexpr auto mode = Reporting ? ::Mode::Report : ::Mode::Timing;
         ::Workload<Kernel, mode>::run_one(counters);

@@ -26,7 +26,7 @@ inline auto ns(Clock::time_point from, Clock::time_point to) {
 
 struct Policy {
     unsigned D = 0, first = 1, last = LOGN, interval = 1, V = 64;
-    bool root = true, shoup = true, operands = false, cross = false, global_prefetch = false;
+    bool root = true, shoup = !montgomery, operands = false, cross = false, global_prefetch = false;
 };
 
 struct Config {
@@ -48,7 +48,9 @@ struct Config {
             !replay_reps || replay_reps > 100000 || !batches || batches > 512 || !components ||
             components > 3 || !LIMBS || LIMBS > 64 || p.first > p.last || p.last >= LOGN ||
             !p.interval || p.interval > N || (!p.global_prefetch && p.D > N) ||
-            (p.global_prefetch && (!p.cross || !p.root || !p.shoup || !p.operands || p.first != 0 ||
+            (montgomery && p.shoup) ||
+            (p.global_prefetch && (!p.cross || !p.root || (!montgomery && !p.shoup) ||
+                                   !p.operands || p.first != 0 ||
                                    p.last + 1 != LOGN || p.interval != 1)) ||
             !(p.root || p.shoup || p.operands) || !p.V || p.V > 131072 || (p.V & (p.V - 1)))
             throw std::invalid_argument("invalid workload");

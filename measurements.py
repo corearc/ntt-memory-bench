@@ -8,7 +8,7 @@ import random
 import statistics as st
 import subprocess
 
-from settings import cache_input
+from settings import cache_input, timing_input, twiddle_words
 
 
 def dump(path, data):
@@ -36,6 +36,7 @@ def explicit_totals(rows, w, g, limit, count):
         "coeff_loads",
         "root_loads",
         "shoup_loads",
+        "twiddle_loads",
         "coeff_stores",
         "hbm_read_B",
         "hbm_write_B",
@@ -50,15 +51,21 @@ def explicit_totals(rows, w, g, limit, count):
     total_bytes = totals["hbm_read_B"] + totals["hbm_write_B"]
     if (
         totals["butterflies"] != count * log * w["N"] // 2
+        or totals["vrf_read_B"] != totals["butterflies"] * (2 + twiddle_words(w)) * 8
+        or (twiddle_words(w) == 1 and (totals["shoup_loads"] or totals["twiddle_loads"]))
         or totals["allocations"] != totals["releases"]
         or peak > capacity
         or int(rows[-1]["end_vr"]) != temp
         or totals["hbm_read_B"] != totals["allocations"] * vector_bytes
+        or sum(totals[k] for k in ("coeff_loads", "root_loads", "shoup_loads", "twiddle_loads"))
+        != totals["allocations"]
         or totals["hbm_write_B"] != totals["coeff_stores"] * vector_bytes
     ):
         raise ValueError("inconsistent VRF counters")
     totals.update(
         model=g["name"],
+        modmul=w["modmul"],
+        layout=w["layout"],
         ntt_count=count,
         steps=count * (w["N"] - 1),
         vector_bytes=vector_bytes,
@@ -72,6 +79,7 @@ def explicit_totals(rows, w, g, limit, count):
         hbm_coeff_read_B=totals["coeff_loads"] * vector_bytes,
         hbm_root_read_B=totals["root_loads"] * vector_bytes,
         hbm_shoup_read_B=totals["shoup_loads"] * vector_bytes,
+        hbm_interleaved_read_B=totals["twiddle_loads"] * vector_bytes,
         hbm_coeff_write_B=totals["hbm_write_B"],
         hbm_total_B=total_bytes,
         hbm_B_per_ntt=total_bytes / count,
@@ -83,11 +91,66 @@ def explicit_totals(rows, w, g, limit, count):
     return totals
 
 
+def cycle_totals(out, traffic, g, mode):
+    """Validate the model against the independent functional replay."""
+    with (out / "stage_cycles.csv").open() as f:
+        rows = [{k: int(v) for k, v in row.items()} for row in csv.DictReader(f)]
+    if len(rows) != len(traffic):
+        raise ValueError("incomplete cycle stage report")
+    timing = g["timing"]
+    lanes = timing["compute"]["lanes"]
+    width = g["vrf"]["vector_length"]
+    bandwidth = timing["hbm"]["shared_bandwidth_bytes_per_cycle"]
+    service = (8 * width + bandwidth - 1) // bandwidth
+    elapsed = 0
+    last_drain = 0
+    for r, stage in zip(rows, traffic):
+        half = int(stage["half"])
+        chunk = min(half, width)
+        groups = int(stage["blocks"]) * (half // chunk) * ((chunk + lanes - 1) // lanes)
+        transfers = int(stage["allocations"]) + int(stage["coeff_stores"])
+        if (
+            r["start_cycle"] != elapsed
+            or r["end_cycle"] != elapsed + r["total_cycles"]
+            or any(r[k] != int(stage[k]) for k in ("ntt", "stage", "butterflies"))
+            or r["groups"] != groups
+            or r["hbm_busy_cycles"] != transfers * service
+            or r["peak_outstanding"] > timing["hbm"]["max_outstanding"]
+            or r["overlap_cycles"] > min(r["compute_busy_cycles"], r["hbm_busy_cycles"])
+            or r["inflight_overlap_cycles"] > min(r["compute_busy_cycles"], r["hbm_inflight_cycles"])
+            or r["vrf_compute_overlap_cycles"] > min(r["compute_busy_cycles"], r["vrf_busy_cycles"])
+            or max(r["compute_busy_cycles"], r["hbm_inflight_cycles"], r["vrf_busy_cycles"]) > r["total_cycles"]
+        ):
+            raise ValueError("inconsistent cycle accounting")
+        elapsed = r["end_cycle"]
+        if int(stage["blocks"]) == 1:
+            last_drain += r["drain_cycles"]
+        r["lane_utilization"] = r["butterflies"] / (groups * lanes)
+    table(out / "stage_cycles.csv", rows)
+    t = {k: sum(r[k] for r in rows) for k in rows[0] if k.endswith("_cycles") or k in ("groups", "butterflies")}
+    t.update(
+        mode=mode,
+        clock_frequency_mhz=timing["clock_frequency_mhz"],
+        simulated_ns=elapsed * 1000 / timing["clock_frequency_mhz"],
+        prologue_cycles=0,
+        mainloop_cycles=elapsed - last_drain,
+        epilogue_cycles=last_drain,
+        peak_outstanding=max(r["peak_outstanding"] for r in rows),
+        lane_utilization=t["butterflies"] / (t["groups"] * lanes),
+        compute_utilization=t["compute_busy_cycles"] / elapsed,
+        hbm_utilization=t["hbm_busy_cycles"] / elapsed,
+        vrf_utilization=t["vrf_busy_cycles"] / elapsed,
+    )
+    table(out / "cycle_summary.csv", [t])
+    return t, rows
+
+
 def replay(binary, params, out, variants, w, g, args):
     explicit = "vrf" in g
     if explicit:
         v = g["vrf"]
         payload = params + f"{v['register_count']} {v['temporary_registers']} {args.trace}\n"
+        payload += timing_input(g, args.cycles)
     else:
         payload = params + cache_input(g, args.cache_scope, args.trace)
     totals = {}
@@ -108,14 +171,19 @@ def replay(binary, params, out, variants, w, g, args):
             from visualization.report import explicit_report
 
             totals[v] = explicit_totals(rows, w, g, args.trace, count)
+            stages = None
+            if args.cycles:
+                totals[v]["cycles"], stages = cycle_totals(dest, rows, g, args.cycles)
             dump(dest / "summary.json", totals[v])
-            explicit_report(dest, rows, w, totals[v])
+            explicit_report(dest, rows, w, totals[v], stages)
             continue
-        if len(rows) != 3 * log:
+        if len(rows) != (1 + twiddle_words(w)) * log:
             raise ValueError("incomplete replay")
         t = {k: sum(int(r[k]) for r in rows) for k in list(rows[0])[2:]}
+        t["layout"] = w["layout"]
+        t["modmul"] = w["modmul"]
         if (
-            t["logical_read_B"] != count * 16 * n * log
+            t["logical_read_B"] != count * (2 + twiddle_words(w)) * 8 * (n // 2) * log
             or t["logical_write_B"] != count * 8 * n * log
         ):
             raise ValueError("unexpected demand traffic")

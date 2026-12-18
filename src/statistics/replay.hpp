@@ -7,7 +7,7 @@ namespace ntt {
 template <> struct ExperimentSink<RunMode::Report> {
 private:
     Cache cache;
-    std::array<std::array<Counters, object_count>, LOGN> stats{};
+    std::array<std::array<Counters, logical_objects>, LOGN> stats{};
     const Config &cfg;
     std::size_t id = 0;
     Word coeff_base, table_base, serial = 0, trace_limit = 0;
@@ -15,7 +15,7 @@ private:
     std::ofstream trace;
 
     void record(StepDesc from, StepDesc use, Op op, Object object, unsigned index) {
-        if (index >= N)
+        if (index >= N || unsigned(object) >= logical_objects)
             throw std::logic_error("access outside polynomial");
         auto &c = stats[from.stage - 1][unsigned(object)];
         if (op == Op::load)
@@ -24,10 +24,10 @@ private:
             c.written += 8;
         if (op == Op::prefetch)
             ++c.prefetch_issued;
-        Word base = object == Object::coeff
-                        ? coeff_base + (id % cfg.count()) * bytes
-                        : table_base + (2 * (id % cfg.LIMBS) + (object == Object::shoup)) * bytes;
-        Word addr = base + 8 * index;
+        Word addr = object == Object::coeff
+                        ? coeff_base + (id % cfg.count()) * bytes + sizeof(Word) * index
+                        : table_base + tw_words * (id % cfg.LIMBS) * bytes +
+                              sizeof(Word) * Limb::offset(object, index);
         unsigned hit = cache.request(addr, op, c);
         if (serial < trace_limit) {
             const char *action = op == Op::load ? "LD" : op == Op::store ? "ST" : "PF";
@@ -121,7 +121,7 @@ public:
             out << ",model_memory_read_B,model_memory_write_B";
         out << '\n';
         for (unsigned s = 0; s < LOGN; ++s)
-            for (unsigned obj = 0; obj < object_count; ++obj) {
+            for (unsigned obj = 0; obj < logical_objects; ++obj) {
                 const auto &x = stats[s][obj];
                 out << s << ',' << names[obj] << ',' << x.read << ',' << x.written << ','
                     << x.prefetch_issued;

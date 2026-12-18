@@ -43,7 +43,7 @@ public:
             watch.event(sd, Op::load, obj, i);
         }
         const auto &r = regions[unsigned(obj)];
-        return {r.source + i, r.destination ? r.destination + i : nullptr, 0};
+        return {r.source + i * word_stride(obj), r.destination ? r.destination + i : nullptr, 0};
     }
     void computed(unsigned) {}
     void write(Object obj, unsigned i, unsigned) {
@@ -51,7 +51,7 @@ public:
             watch.event(sd, Op::store, obj, i);
     }
     void hint(StepDesc from, StepDesc target, Object obj, unsigned i) {
-        watch.hint(from, target, obj, i, regions[unsigned(obj)].source + i);
+        watch.hint(from, target, obj, i, regions[unsigned(obj)].source + i * word_stride(obj));
     }
 };
 } // namespace ntt

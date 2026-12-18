@@ -1,0 +1,180 @@
+NTT Cycle Baseline: HBM, VRF, and Butterfly Timing
+==================================================
+
+Version 0072fc5 of ntt-memory-bench simulates a 65,536-point radix-2
+decimation-in-time (DIT) NTT with Montgomery multiplication. The pipelined
+run takes 2,569,280 cycles. It spends 90.39% of those cycles waiting for
+input data, yet the HBM bus is busy only 5.26% of the time.
+
+The key distinction is between how long a load takes to complete and how
+long it occupies the bus. All timings below are simulated. The model has
+not been calibrated against physical hardware.
+
+1. Data flow and hardware settings
+----------------------------------
+
+    HBM  -- Load  -->  VRF  -- Read  -->  Butterfly unit
+    HBM  <-- Store --  VRF  <-- Write --  Two output coefficients
+
+High-bandwidth memory (HBM) holds the coefficients and twiddle factors.
+Both share the vector register file (VRF). Each butterfly reads two
+coefficients, X and Y, and one twiddle factor, W'. It writes X' and Y'
+back in place. Only W' uses Montgomery representation. The coefficients
+remain in ordinary representation throughout the transform.
+
+Clock
+  The model runs at 1 GHz, so one cycle corresponds to 1 ns.
+
+HBM
+  Each load or store transfers 512 bytes and takes 200 cycles to complete.
+  Reads and writes share 128 bytes of bandwidth per cycle. Up to 64
+  requests can be outstanding at once.
+
+  A vector occupies the bus for 512 / 128 = 4 cycles. Those four cycles
+  are included in the 200-cycle latency. If a request slot is available,
+  the bus can accept the next request before the first one completes.
+
+VRF
+  The 512 MiB register file contains 1,048,576 vector registers. Each holds
+  64 elements of 64 bits each. Two registers are reserved for temporary
+  values. The VRF has three read ports and two write ports. Each port can
+  accept 64 bytes per cycle. Reads take two cycles and writes take one.
+
+Butterfly unit
+  Eight lanes process up to eight butterflies per group. Montgomery
+  multiplication takes six cycles. Modular addition and subtraction then
+  run in parallel for two cycles. Each group takes eight cycles, and the
+  pipeline can accept a new group every cycle when its inputs are ready.
+
+2. Serial and pipelined execution
+---------------------------------
+
+Both modes use the same inputs, butterfly order, and memory requests.
+Prefetching is disabled in both. The modes differ in when the scheduler
+allows the next operation to start.
+
+Serial mode (--cycles serial)
+
+  The scheduler waits for each HBM transfer to finish before starting
+  the next one. For each group, it reads W', X, and Y from the VRF one
+  at a time, executes the butterflies, then writes X' and Y' one at a
+  time. The next group starts after both writes finish.
+
+  All eight lanes can still work in parallel within a group. The modular
+  addition and subtraction also run in parallel. This mode makes it easy
+  to check the total by adding the individual operation latencies.
+
+Pipelined mode (--cycles pipeline)
+
+  The scheduler issues requests in program order and overlaps operations
+  when data and resources are available. Several HBM requests for the
+  same block can be in flight together. Once all three input vectors
+  arrive, the three VRF read ports can fetch operands simultaneously.
+
+  The next group can start reading as early as the cycle after the current
+  group issues its last read. It can do so while earlier groups are still
+  computing or writing their results.
+
+  An HBM store must wait for the entire output vector to be ready. Once
+  the store issues, a write buffer takes ownership of the data. Requests
+  for the next block can then proceed. All stores must finish before the
+  next stage begins.
+
+3. One step in both modes
+-------------------------
+
+Consider the final stage of a 128-point NTT. Stage numbering starts at
+zero, so this is Stage 6. It contains one step with 64 butterflies. W',
+X, and Y each occupy one vector and all three must be loaded from HBM.
+Eight lanes divide the work into eight groups.
+
+Serial mode
+
+  Three HBM loads                       3 x 200 =   600 cycles
+  Eight groups          8 x (3 x 2 + 8 + 2 x 1) =   128 cycles
+  Two HBM stores                        2 x 200 =   400 cycles
+  Total                                           1,128 cycles
+
+Pipelined mode
+
+  Cycle 0 is the start of this stage. A dependent operation can start
+  in the same cycle that its input becomes ready.
+
+  Operation                      Issue cycle       Ready cycle
+  ------------------------------------------------------------
+  HBM load W'                              0               200
+  HBM load X                               4               204
+  HBM load Y                               8               208
+  VRF reads, first group                 208               210
+  VRF reads, last group                  215               217
+  Butterfly compute, first group         210               218
+  Butterfly compute, last group          217               225
+  VRF writes, first group                218               219
+  VRF writes, last group                 225               226
+  HBM store X'                           226               426
+  HBM store Y'                           230               430
+
+  The first group starts computing at cycle 210 while later groups are
+  still reading operands. The final VRF write finishes at cycle 226.
+  The two stores issue four cycles apart. The second completes at cycle
+  430, which ends the stage.
+
+The 430-cycle result applies to this isolated step. Other stages may reuse
+twiddle factors or share a coefficient vector across adjacent butterflies.
+
+4. Baseline results for 65,536 points
+-------------------------------------
+
+The benchmark uses one RNS limb, one component, and one sample
+(L = C = B = 1). Both modes transfer 16.5 MiB over HBM. The model has no
+cache or prefetching. HBM transfers use a separate data path from the VRF
+compute ports. Bank conflicts and DRAM row scheduling are not modeled.
+
+Metric                                     Serial       Pipelined
+-----------------------------------------------------------------
+Total cycles                            8,527,872       2,569,280
+Simulated time                           8.528 ms        2.569 ms
+Cycles waiting for loads                3,481,600       2,322,368
+Peak outstanding HBM requests                   1               5
+Compute and VRF port overlap (cycles)           0         158,720
+Compute and HBM bus overlap (cycles)            0               0
+
+The pipelined run reaches only five outstanding requests out of a possible
+64. The bus often finishes servicing a request while the scheduler is
+still waiting for data and has no new request to issue. This explains
+the long load stalls despite low bus utilization.
+
+Two experiments changed one parameter at a time in the pipelined model.
+
+  Reducing load latency from 200 to 100 cycles cut total cycles by 43.84%.
+  Doubling bandwidth from 128 to 256 bytes per cycle cut them by 1.75%.
+
+Under this schedule, reducing load latency had a much larger effect than
+increasing bandwidth.
+
+5. Reproducing the results
+--------------------------
+
+Run these commands from the repository root.
+
+Compare Stage 6 of the 128-point example.
+
+  python3 run.py --cycles serial --N 128 --trace
+  python3 run.py --cycles pipeline --N 128 --trace
+
+Compare the default 65,536-point runs.
+
+  python3 run.py --cycles serial --trace 0
+  python3 run.py --cycles pipeline --trace 1000
+
+Open report.md in each output directory for a summary. When tracing is
+enabled, open trace.html to inspect individual events. The trace limit
+controls the number of detail rows saved. Totals cover the full run.
+
+For the 128-point example, look up Stage 6 in stage_cycles.csv. The
+total_cycles field should be 1,128 in serial mode and 430 in pipelined
+mode. To verify the latter, subtract the stage start cycle (3,884) from
+the final store completion cycle in memory_timeline.csv (4,314).
+
+Hardware configuration    configs/hardware/hbm_vrf_512mb.json (timing)
+Metric definitions        src/timing/README.md

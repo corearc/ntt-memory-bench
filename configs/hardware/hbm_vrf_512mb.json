@@ -13,5 +13,30 @@
     "load_bytes": 512,
     "store_bytes": 512,
     "alignment_bytes": 512
+  },
+  "timing": {
+    "clock_frequency_mhz": 1000,
+    "hbm": {
+      "load_latency_cycles": 200,
+      "store_latency_cycles": 200,
+      "shared_bandwidth_bytes_per_cycle": 128,
+      "max_outstanding": 64
+    },
+    "vrf": {
+      "read_latency_cycles": 2,
+      "read_ports": 3,
+      "read_ii_cycles": 1,
+      "write_latency_cycles": 1,
+      "write_ports": 2,
+      "write_ii_cycles": 1,
+      "port_width_bytes": 64
+    },
+    "compute": {
+      "lanes": 8,
+      "montgomery_mul_latency_cycles": 6,
+      "modular_add_latency_cycles": 2,
+      "modular_sub_latency_cycles": 2,
+      "butterfly_ii_cycles": 1
+    }
   }
 }

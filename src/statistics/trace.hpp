@@ -29,7 +29,7 @@ struct Output {
         stages << "ntt,batch,component,limb,stage,half,blocks,twiddle_policy,butterflies,"
                   "coeff_loads,root_loads,shoup_loads,coeff_stores,hbm_read_B,hbm_write_B,"
                   "vrf_read_B,vrf_write_B,allocations,releases,peak_vr,end_vr,events"
-               << (prefetch ? ",prefetch_issued" : "") << '\n';
+               << (prefetch ? ",prefetch_issued" : "") << ",twiddle_loads\n";
         open(lifetime, "vrf_lifetime.csv",
              "ntt,allocation,vr,object,vector,address_B,load_event,first_use_event,last_use_event,"
              "store_event,release_event,read_ops,write_ops");
@@ -41,7 +41,7 @@ struct Output {
                  "event,ntt,stage,block,step,j,op,object,vr,allocation,vector,index,address_B,"
                  "bytes,butterflies,occupied_vr");
             open(occupancy, "vrf_occupancy.csv",
-                 "event,ntt,stage,step,coeff_vr,root_vr,shoup_vr,temporary_vr,occupied_vr,free_vr");
+                 "event,ntt,stage,step,coeff_vr,root_vr,shoup_vr,temporary_vr,occupied_vr,free_vr,twiddle_vr");
         }
     }
 
@@ -65,13 +65,14 @@ struct Output {
         events << ',' << words * 8 << ',' << butterflies << ',' << occupied << '\n';
         occupancy << e << ',' << id << ',' << sd.stage - 1 << ',' << sd.i(N) << ',' << live[coeff]
                   << ',' << live[root] << ',' << live[shoup] << ',' << temporary << ',' << occupied
-                  << ',' << free << '\n';
+                  << ',' << free << ',' << live[twiddle] << '\n';
     }
 
     void stage(const Config &cfg, Word id, StepDesc sd, unsigned V, unsigned occupied,
                const Counters &stats, const char *policy) {
         const unsigned blocks = N >> sd.stage;
-        const auto loads = stats.loads[coeff] + stats.loads[root] + stats.loads[shoup];
+        const auto loads = stats.loads[coeff] + stats.loads[root] + stats.loads[shoup] +
+                           stats.loads[twiddle];
         stages << id << ',' << id % cfg.count() / (cfg.LIMBS * cfg.components) << ','
                << id / cfg.LIMBS % cfg.components << ',' << id % cfg.LIMBS << ',' << sd.stage - 1
                << ',' << sd.half() << ',' << blocks << ',' << policy << ',' << stats.butterflies
@@ -81,7 +82,7 @@ struct Output {
                << stats.releases << ',' << stats.peak << ',' << occupied << ',' << stats.events;
         if (prefetch)
             stages << ',' << stats.prefetched;
-        stages << '\n';
+        stages << ',' << stats.loads[twiddle] << '\n';
     }
     void record_lifetime(Word id, unsigned r, const Register &reg, Word address) {
         lifetime << id << ',' << reg.allocation << ',' << r << ',' << names[reg.object] << ','

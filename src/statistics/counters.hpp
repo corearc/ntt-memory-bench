@@ -6,7 +6,7 @@ namespace ntt {
 namespace vrf {
 
 constexpr unsigned coeff = unsigned(Object::coeff), root = unsigned(Object::root),
-                   shoup = unsigned(Object::shoup);
+                   shoup = unsigned(Object::shoup), twiddle = unsigned(Object::twiddle);
 constexpr Word none = std::numeric_limits<Word>::max();
 
 struct Counters {

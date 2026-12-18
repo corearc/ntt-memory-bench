@@ -10,27 +10,44 @@ namespace ntt {
 void replay_explicit(const Config &cfg, std::istream &in, Version v) {
     unsigned capacity, temp;
     Word limit;
+    unsigned V = cfg.policy.V;
+    const unsigned minimum = (V >= N ? 1u : 2u) + (interleaved && V >= 2 ? 1u : tw_words);
     if (!(in >> capacity >> temp >> limit) || temp >= capacity || capacity > 1048576 ||
         (cfg.policy.cross && !cfg.policy.global_prefetch) ||
-        capacity - temp < (cfg.policy.V >= N ? 3u : 4u))
+        capacity - temp < minimum)
         throw std::invalid_argument("invalid VRF capacity, temporary reservation or prefetch");
     vrf::Output out(std::cout, limit, v != Version::A);
+    std::unique_ptr<timing::CycleModel> cycles;
+    unsigned enabled = 0;
+    if (in >> enabled && enabled) {
+        if (!montgomery || v != Version::A || cfg.policy.D || enabled != 1)
+            throw std::invalid_argument("cycles require Montgomery baseline");
+        unsigned slots = std::min(capacity, temp + logical_objects * ((N + V - 1) / V));
+        cycles = std::make_unique<timing::CycleModel>(in, V, limit, slots);
+    }
     auto p = policy_for(cfg, v);
-    unsigned V = cfg.policy.V;
     ScheduleReport schedule_report(p.global_prefetch && v == Version::B1, limit, V);
     Word stride = Word((N + V - 1) / V) * V * sizeof(Word);
+    Word table_stride = interleaved ? Word((2 * N + V - 1) / V) * V * sizeof(Word) : tw_words * stride;
     Rns::replay(cfg, [&](Word id, Poly &a, const Limb &m) {
         auto regions = bind_regions(a, m, (id % cfg.count()) * stride,
-                                    (cfg.count() + 2 * (id % cfg.LIMBS)) * stride, stride);
-        MemoryModel<vrf::VRF> memory(out, V, id, regions, capacity, temp);
+                                    cfg.count() * stride + (id % cfg.LIMBS) * table_stride, stride);
+        MemoryModel<vrf::VRF> memory(out, V, id, regions, capacity, temp, cycles.get());
         auto report = [&](unsigned s, const vrf::Counters &stats, const char *policy) {
             out.stage(cfg, id, {s, 0}, V, memory.occupancy(), stats, policy);
+            if (cycles)
+                cycles->end_stage(id, s - 1, stats.butterflies);
         };
-        Rns::run_one<true>(Residency{memory, V, capacity - temp, report}, m.q, V, v, p, nullptr,
+        // An AoS vector holds V/2 complete twiddles. The StepStream and
+        // prefetch policy still use V, only the physical chunk is smaller.
+        const unsigned width = std::max(1u, V / tw_stride);
+        Rns::run_one<true>(Residency{memory, V, capacity - temp, report}, m, width, v, p, nullptr,
                            &schedule_report);
         memory.finish();
     });
     schedule_report.close();
+    if (cycles)
+        cycles->close();
     out.close();
 }
 

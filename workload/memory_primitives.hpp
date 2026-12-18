@@ -25,7 +25,44 @@ struct Operands {
 namespace ntt {
 using Word = uint64_t;
 using Wide = __uint128_t;
-enum class Object : unsigned { coeff, root, shoup };
+enum class Object : unsigned { coeff, root, shoup, twiddle };
+
+#ifdef NTT_SHOUP
+inline constexpr bool montgomery = false;
+#else
+inline constexpr bool montgomery = true;
+#endif
+inline constexpr unsigned tw_words = montgomery ? 1 : 2;
+
+// Positive q^{-1} modulo 2^64. Each Newton iteration doubles the number
+// of correct low bits, starting with one bit for any odd modulus.
+inline constexpr Word inverse_mod_2_64(Word q) {
+    Word inv = 1;
+    for (int i = 0; i < 6; ++i)
+        inv *= 2 - q * inv;
+    return inv;
+}
+
+// Only the twiddle is encoded as w * 2^64 mod q. The low halves of
+// product and m*q match, so their difference is divisible by 2^64.
+inline Word montgomery_mul(Word y, Word w_mont, Word q, Word q_inv) {
+    const Wide product = Wide(y) * w_mont;
+    const Word m = Word(product) * q_inv;
+    const Word hi = product >> 64;
+    const Word correction = (Wide(m) * q) >> 64;
+    // Both high halves are below q. Correct a borrow without signed casts.
+    return hi - correction + (hi < correction ? q : 0);
+}
+
+// One flat allocation, with no struct padding. The same mapping drives native
+// loads, software hints and simulated byte addresses.
+#ifdef NTT_TWIDDLE_AOS
+inline constexpr bool interleaved = true;
+#else
+inline constexpr bool interleaved = false;
+#endif
+inline constexpr unsigned tw_stride = interleaved ? 2 : 1;
+static_assert(!montgomery || !interleaved, "AoS requires Shoup multiplication");
 
 inline Word power(Word a, Word b, Word q) {
     Word v = 1;
@@ -39,24 +76,35 @@ inline Word power(Word a, Word b, Word q) {
 }
 
 template <std::size_t Size> struct alignas(128) LimbTables {
-    Word q, psi;
-    alignas(128) std::array<Word, Size> root, shoup;
+    Word q, psi, q_inv;
+    alignas(128) std::array<Word, tw_words * Size> words;
 
-    LimbTables(Word modulus, Word generator) : q(modulus), psi(generator) {
+    static constexpr unsigned offset(Object obj, unsigned k) {
+        return tw_stride * k + (obj == Object::shoup ? (interleaved ? 1 : Size) : 0);
+    }
+    const Word *at(Object obj, unsigned k) const { return words.data() + offset(obj, k); }
+
+    LimbTables(Word modulus, Word generator)
+        : q(modulus), psi(generator), q_inv(montgomery ? inverse_mod_2_64(q) : 0) {
         if (q < 3 || q >= (Word(1) << 62) || q % (2 * Size) != 1 || power(psi, Size, q) != q - 1)
             throw std::invalid_argument("invalid NTT modulus or root");
         // Incorporate the negacyclic twist into the stage roots.
-        root[0] = 1;
+        const Word one = montgomery ? (Wide(1) << 64) % q : 1;
+        words[offset(Object::root, 0)] = one;
         for (unsigned half = 1; half < Size; half *= 2) {
             Word w = power(psi, Size / (2 * half), q);
             const Word omega = Wide(w) * w % q;
+            // Keep omega ordinary so the recurrence preserves a single R factor.
+            if constexpr (montgomery)
+                w = Wide(w) * one % q;
             for (unsigned j = 0; j < half; ++j) {
-                root[half + j] = w;
+                words[offset(Object::root, half + j)] = w;
                 w = Wide(w) * omega % q;
             }
         }
-        for (unsigned k = 0; k < Size; ++k)
-            shoup[k] = (Wide(root[k]) << 64) / q;
+        if constexpr (!montgomery)
+            for (unsigned k = 0; k < Size; ++k)
+                words[offset(Object::shoup, k)] = (Wide(*at(Object::root, k)) << 64) / q;
     }
 };
 
@@ -103,7 +151,7 @@ void prefetch_twiddle(Memory &m, StepDesc from, StepDesc sd, unsigned j, bool ro
                       bool shoup = true) {
     if (root)
         m.hint(from, sd, Object::root, sd.half() + j);
-    if (shoup)
+    if (!montgomery && shoup)
         m.hint(from, sd, Object::shoup, sd.half() + j);
 }
 
@@ -132,13 +180,12 @@ template <class Config> struct DirectPrimitives {
     void hint(StepDesc, StepDesc, Object obj, unsigned index) {
         if (obj == Object::coeff)
             cpu_prefetch(&coeff[index]);
-        else if (obj == Object::root)
-            cpu_prefetch(&tables.root[index]);
         else
-            cpu_prefetch(&tables.shoup[index]);
+            cpu_prefetch(tables.at(obj, index));
     }
     Operands load_pair(Chunk c) {
-        return {&coeff[c.lo], &coeff[c.hi], &tables.root[c.tw], &tables.shoup[c.tw]};
+        return {&coeff[c.lo], &coeff[c.hi], tables.at(Object::root, c.tw),
+                montgomery ? nullptr : tables.at(Object::shoup, c.tw)};
     }
     void store_pair(Chunk c, Operands pair) {
         // Preserve the standalone compiler barrier once per complete block.

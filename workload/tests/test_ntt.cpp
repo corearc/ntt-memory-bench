@@ -18,6 +18,21 @@ void check(bool ok, const char* what) {
 
 uint64_t mul(uint64_t x, uint64_t y) { return __uint128_t(x) * y % q; }
 
+void check_montgomery() {
+    static_assert(sizeof(ntt::LimbTables<C::N>::words) == ntt::tw_words * C::N * sizeof(uint64_t));
+    for (uint64_t p : std::array<uint64_t, 4>{17, 97, q, (uint64_t(1) << 62) - 1}) {
+        const uint64_t inv = ntt::inverse_mod_2_64(p);
+        check(p * inv == 1, "wrong inverse modulo 2^64");
+        const std::array<uint64_t, 5> values{0, 1, p / 2, p - 2, p - 1};
+        for (uint64_t w : values) {
+            const uint64_t encoded = (__uint128_t(w) << 64) % p;
+            for (uint64_t y : values)
+                check(ntt::montgomery_mul(y, encoded, p, inv) == __uint128_t(y) * w % p,
+                      "wrong Montgomery product");
+        }
+    }
+}
+
 uint64_t power(uint64_t x, uint32_t n) {
     if (!n) return 1;
     uint64_t t = power(mul(x, x), n / 2);
@@ -95,6 +110,7 @@ void check_schedule() {
 } // namespace
 
 int main() {
+    check_montgomery();
     static Poly initial, expected;
     uint64_t* a = NttKernel::coefficients();
     std::copy_n(a, C::N, initial.begin());

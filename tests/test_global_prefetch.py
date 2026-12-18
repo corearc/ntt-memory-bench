@@ -100,7 +100,8 @@ class GlobalPrefetchTests(unittest.TestCase):
             tw_loads_hit_buf=24,
         )
         self.assertEqual(counters, dict(ntt_count=4, **{k: 4 * v for k, v in expected.items()}))
-        self.assertEqual(read(cpu / "model.json")["B1"]["prefetch_issued"], 4 * 2060)
+        self.assertEqual(read(cpu / "model.json")["B1"]["prefetch_issued"], 4 * (2 * 1023 + 7))
+        self.assertEqual(read(vrf / "model.json")["B1"]["shoup_loads"], 0)
         self.assertEqual(read(vrf / "model.json")["B1"]["butterflies"], 4 * 5120)
         self.assertEqual(len(rows(vrf / "B1/schedule_events.csv")), 3200)
         self.assertEqual(len(rows(vrf / "B1/schedule_stages.csv")), 40)
@@ -155,7 +156,8 @@ class GlobalPrefetchTests(unittest.TestCase):
                     int(e["prefetch_stage_twiddle"]), int(e["op"] == "ISSUE" and t in (0, 4))
                 )
             hints = [e for e in rows(path / "B1/events.csv") if e["op"] == "PF" and e["ntt"] == "0"]
-            self.assertEqual(len(hints), 18)
+            self.assertEqual(len(hints), 16)
+            self.assertFalse(any(e["object"] == "shoup" for e in hints))
             self.assertFalse(any(e["target_step"] == "6" and e["object"] != "coeff" for e in hints))
 
     def test_cross_stage_dependencies(self):
@@ -179,7 +181,7 @@ class GlobalPrefetchTests(unittest.TestCase):
         self.assertIn((3, 2), pf)
         self.assertNotIn((3, 3), pf)
         self.assertFalse(any(step == 4 for step, _ in pf))
-        g["vrf"]["register_count"] = 6
+        g["vrf"]["register_count"] = 5
         profile.write_text(json.dumps(g))
         tight = self.run_global_prefetch(*args, "--trace", "0")
         self.assertFalse((tight / "B1/schedule_events.csv").exists())
@@ -189,7 +191,7 @@ class GlobalPrefetchTests(unittest.TestCase):
         stats = read(tight / "model.json")
         self.assertLess(stats["B1"]["prefetch_issued"], len(pf))
         self.assertEqual(stats["B1"]["hbm_read_B"], stats["A"]["hbm_read_B"])
-        self.assertLessEqual(stats["B1"]["peak_vr"], 6)
+        self.assertLessEqual(stats["B1"]["peak_vr"], 5)
 
     def test_invalid_overrides(self):
         for args in [

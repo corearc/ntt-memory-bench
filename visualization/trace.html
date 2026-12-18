@@ -28,7 +28,7 @@ small{color:#536879}#status{font-size:14px;margin:10px 0}
 <header><h1>DIT NTT · HBM 与 VRF</h1><b id="shape"></b></header>
 <p id="intro"></p>
 <section>
-<header><h2>各层 HBM 读写量</h2><div class="legend"><span><i class="co"></i>系数</span><span><i class="tw"></i>Root + Shoup</span><span><i class="vr"></i>VR 峰值（下方数字）</span></div></header>
+<header><h2>各层 HBM 读写量</h2><div class="legend"><span><i class="co"></i>系数</span><span><i class="tw"></i>旋转因子表</span><span><i class="vr"></i>VR 峰值（下方数字）</span></div></header>
 <div id="plot"></div><div id="detail"></div>
 </section>
 <section>
@@ -46,13 +46,20 @@ const el = id => document.getElementById(id);
 const fmt = x => Number(x).toLocaleString("en-US");
 const n = 2 ** stages.length, width = totals.vector_bytes/8;
 const maxB = Math.max(...stages.map(s => +s.hbm_read_B + +s.hbm_write_B));
-el('shape').textContent = 'N = '+fmt(n)+'   ·   V = '+width+'   ·   '+totals.register_count+' VR';
-el('intro').textContent = '第 1 次 NTT · 点击柱形选择 Stage，或输入全局 Step 编号。事件按逻辑顺序排列，未模拟时钟。占用含 '+totals.temporary_vr+' 个预留寄存器。';
+el('shape').textContent = 'N = '+fmt(n)+'   ·   '+(totals.modmul||'shoup')+' / '+(totals.layout||'soa')+'   ·   V = '+width+'   ·   '+totals.register_count+' VR';
+const timed = !!totals.cycles;
+el('intro').textContent = '第 1 次 NTT · 点击柱形选择 Stage，或输入全局 Step 编号。事件按逻辑顺序排列。占用含 '+totals.temporary_vr+' 个预留寄存器。'
+  +(timed?'周期为 '+totals.cycles.mode+' 模拟值。发出和就绪分别对应首组发出、末组完成。首次使用指 LOAD 后第一次读取该向量。':'未模拟时钟。');
+const columns = [0,5,6,7,8,9,10,11,12,13,14,15];
+if(timed){
+  columns.splice(4,0,16,17,18);
+  document.querySelector('thead th:nth-child(4)').insertAdjacentHTML('afterend','<th>发出周期</th><th>就绪周期</th><th>首次使用</th>');
+}
 el('step').max=n-2;
 for(const s of stages){
   const button=document.createElement('button');
   const co=(+s.coeff_loads + +s.coeff_stores)*totals.vector_bytes;
-  const tw=(+s.root_loads + +s.shoup_loads)*totals.vector_bytes;
+  const tw=(+s.root_loads + +s.shoup_loads + Number(s.twiddle_loads||0))*totals.vector_bytes;
   button.title='Stage '+s.stage+' · '+fmt(co+tw)+' B';
   button.innerHTML='S'+s.stage+'<div class="bar"><div class="tw" style="height:'+100*tw/maxB+'%"></div><div class="co" style="height:'+100*co/maxB+'%"></div></div><span class="metric">'+s.peak_vr+'</span>';
   button.onclick=()=>show(s.start);
@@ -68,6 +75,7 @@ async function show(i){
   el('prev').disabled=i===0; el('next').disabled=i===n-2;
   [...el('plot').children].forEach((b,k)=>b.setAttribute('aria-pressed',k==s.stage));
   el('detail').textContent='Stage '+s.stage+'  ·  '+s.twiddle_policy+'  ·  half = '+fmt(s.half)+'  ·  '+fmt(s.blocks)+' blocks  ·  HBM 读 '+fmt(s.hbm_read_B)+' B，写 '+fmt(s.hbm_write_B)+' B  ·  VR 峰值 '+s.peak_vr;
+  if(timed)el('detail').textContent+='  ·  '+fmt(s.cycles.total_cycles)+' cycles，其中等待 Load '+fmt(s.cycles.memory_stall_cycles)+' cycles';
   el('events').replaceChildren();
   el('table').scrollTop=0;
   el('status').textContent='正在读取本层事件…';
@@ -95,7 +103,7 @@ async function show(i){
   }
   let html='';
   for(const row of records){
-    html+='<tr data-op="'+row[6]+'">'+[0,5,6,7,8,9,10,11,12,13,14,15].map(k=>'<td>'+(row[k]||'·')+'</td>').join('')+'</tr>';
+    html+='<tr data-op="'+row[6]+'">'+columns.map(k=>'<td>'+(row[k]||'·')+'</td>').join('')+'</tr>';
   }
   el('events').innerHTML=html;
   const clipped=l===lines.length && lines.length<+s.events;

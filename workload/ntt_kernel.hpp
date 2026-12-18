@@ -204,18 +204,24 @@ private:
             const unsigned lo = 2 * half * sd.block + offset;
             Chunk chunk{sd, offset, count, lo, lo + half, half + offset};
             auto pair = m.load_pair(chunk);
-            butterfly_masked(pair, count, m.q);
+            butterfly_masked(pair, count, m.tables.q, m.tables.q_inv);
             m.store_pair(chunk, pair);
         }
     }
 
     // The single forward DIT butterfly, shared by every memory implementation.
-    static inline void butterfly_masked(Operands pair, uint32_t count, uint64_t q) {
+    static inline void butterfly_masked(Operands pair, uint32_t count, uint64_t q, uint64_t q_inv) {
         for (uint32_t j = 0; j < count; ++j) {
             const uint64_t x = pair.x[j], y = pair.y[j];
-            const uint64_t t = (__uint128_t(y) * pair.ratio[j]) >> 64;
-            uint64_t v = y * pair.w[j] - t * q;
-            if (v >= q) v -= q;
+            uint64_t v;
+            if constexpr (ntt::montgomery) {
+                v = ntt::montgomery_mul(y, pair.w[j], q, q_inv);
+            } else {
+                const unsigned k = j * ntt::tw_stride;
+                const uint64_t t = (__uint128_t(y) * pair.ratio[k]) >> 64;
+                v = y * pair.w[k] - t * q;
+                if (v >= q) v -= q;
+            }
             pair.x[j] = x + v >= q ? x + v - q : x + v;
             pair.y[j] = x < v ? x + q - v : x - v;
         }

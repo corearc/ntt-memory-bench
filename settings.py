@@ -97,11 +97,25 @@ def schedule(args):
     return {}
 
 
+def twiddle_words(w):
+    return 1 if w.get("layout", "single") == "single" else 2
+
+
 def workload(args):
-    keys = ["N", "L", "C", "B", "seed", "modulus_bits", "moduli", "roots"]
+    keys = ["N", "L", "C", "B", "seed", "modulus_bits", "moduli", "roots", "layout", "modmul"]
     w = read_json(HERE / "configs/single.json", keys)
     if args.workload:
         w.update(read_json(profile("workload", args.workload), keys))
+    # Explicit legacy layouts continue to select the two-table Shoup kernel.
+    layout = args.layout or w.get("layout")
+    modmul = args.modmul or w.get("modmul")
+    if modmul is None:
+        modmul = "shoup" if layout in ("soa", "aos") else "montgomery"
+    if layout is None:
+        layout = "single" if modmul == "montgomery" else "soa"
+    if (modmul, layout) not in (("montgomery", "single"), ("shoup", "soa"), ("shoup", "aos")):
+        raise ValueError("montgomery requires layout single; shoup requires layout soa or aos")
+    w.update(modmul=modmul, layout=layout)
     for key, hi in zip("NLCB", [131072, 64, 3, 512]):
         if getattr(args, key) is not None:
             w[key] = getattr(args, key)
@@ -187,9 +201,43 @@ def policy(args, n, geometry=None):
     return p
 
 
+TIMING_FIELDS = {
+    "hbm": ("load_latency_cycles", "store_latency_cycles",
+            "shared_bandwidth_bytes_per_cycle", "max_outstanding"),
+    "vrf": ("read_latency_cycles", "read_ports", "read_ii_cycles",
+            "write_latency_cycles", "write_ports", "write_ii_cycles", "port_width_bytes"),
+    "compute": ("lanes", "montgomery_mul_latency_cycles", "modular_add_latency_cycles",
+                "modular_sub_latency_cycles", "butterfly_ii_cycles"),
+}
+
+
+def timing_input(g, mode):
+    if not mode:
+        return "0\n"
+    t = g["timing"]
+    values = [t[unit][key] for unit, fields in TIMING_FIELDS.items() for key in fields]
+    return f"1 {int(mode == 'serial')} " + " ".join(map(str, values)) + "\n"
+
+
+def validate_timing(t, vector_bytes):
+    if not isinstance(t, dict) or set(t) != set(TIMING_FIELDS) | {"clock_frequency_mhz"}:
+        raise ValueError("invalid timing fields")
+    bounded("clock_frequency_mhz", t["clock_frequency_mhz"], 1, 1000000)
+    for unit, fields in TIMING_FIELDS.items():
+        if not isinstance(t[unit], dict) or set(t[unit]) != set(fields):
+            raise ValueError(f"invalid {unit} timing fields")
+        for key in fields:
+            bounded(key, t[unit][key], 1, 256 if key.endswith("_ports") else 2**24)
+    if t["vrf"]["port_width_bytes"] % 8:
+        raise ValueError("port_width_bytes must be a multiple of 8")
+    h = t["hbm"]
+    if min(h["load_latency_cycles"], h["store_latency_cycles"]) * h["shared_bandwidth_bytes_per_cycle"] < vector_bytes:
+        raise ValueError("HBM latency must include bus service time")
+
+
 def validate_explicit(g, w):
     """Reject unsupported policies instead of silently simulating a different machine."""
-    if set(g) - {"prefetch"} != {"name", "element_bits", "vrf", "hbm"}:
+    if set(g) - {"prefetch", "timing"} != {"name", "element_bits", "vrf", "hbm"}:
         raise ValueError("expected name, element_bits, vrf and hbm")
     bounded("element_bits", g["element_bits"], 64, 64)
     v = g["vrf"]
@@ -213,7 +261,9 @@ def validate_explicit(g, w):
         raise ValueError("vector_length must be a power of two")
     capacity = bounded("register_count", v["register_count"], 1, 1048576)
     temp = bounded("temporary_registers", v["temporary_registers"], 0, capacity)
-    required = temp + (3 if w["N"] <= width else 4)
+    coeff = 1 if w["N"] <= width else 2
+    tables = 1 if w.get("layout") == "aos" and width >= 2 else twiddle_words(w)
+    required = temp + coeff + tables
     if required > capacity:
         raise ValueError(
             f"VRF overflow: need at least {required} registers including {temp} temporary"
@@ -227,17 +277,19 @@ def validate_explicit(g, w):
     if not isinstance(pf, dict) or set(pf) != {"enabled", "distance"} or pf["enabled"] is not False:
         raise ValueError("HBM/VRF baseline requires prefetch disabled")
     bounded("prefetch distance", pf["distance"], 0, 0)
+    if "timing" in g:
+        validate_timing(g["timing"], width * 8)
     return g
 
 
 def geometry(path, w):
     coeff_size = math.prod(w[k] for k in "NLCB") * 8
-    table_size = w["N"] * w["L"] * 16
+    table_size = w["N"] * w["L"] * twiddle_words(w) * 8
     if not path:
         return dict(levels=[], coeff_base=0, table_base=coeff_size)
     g = read_json(
         path,
-        ["name", "levels", "coeff_base", "table_base", "element_bits", "vrf", "hbm", "prefetch"],
+        ["name", "levels", "coeff_base", "table_base", "element_bits", "vrf", "hbm", "prefetch", "timing"],
     )
     if "vrf" in g:
         return validate_explicit(g, w)
@@ -287,7 +339,7 @@ def parameters(w, p):
         p["stages"][-1],
         p["interval"],
         int(p["target"] in ("root", "twiddle", "all")),
-        int(p["target"] in ("shoup", "twiddle", "all")),
+        int(twiddle_words(w) == 2 and p["target"] in ("shoup", "twiddle", "all")),
         int(p["cross_stage"]),
         int(p["target"] in ("operand_pair", "all")),
         p["V"],

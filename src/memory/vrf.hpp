@@ -1,12 +1,14 @@
 #pragma once
 #include "hbm.hpp"
 #include "../statistics/trace.hpp"
+#include "../timing/cycle_model.hpp"
 
 namespace ntt::vrf {
 // One shared register file. Only load/store touch the simulated HBM arrays.
 // Registers [0,temporary) are reserved for arithmetic throughout the transform.
 class VRF {
     Output &out;
+    timing::CycleModel *cycles;
     const unsigned V, capacity, temporary, vectors, slots;
     const Word id;
     HBM hbm;
@@ -38,12 +40,18 @@ class VRF {
         ++stats.events;
         stats.peak = std::max<Word>(stats.peak, occupied());
         auto *reg = r == capacity ? nullptr : &regs.at(r);
+        // Observe every event, even when the CSV trace is disabled or truncated.
+        if (cycles)
+            cycles->event(out.serial, id, sd, j, op, r, reg,
+                          reg ? hbm.address(reg->object, reg->vector) + offset * sizeof(Word) : 0,
+                          reg ? reg->vector * V + offset : 0, words, butterflies);
         out.event({id, sd, j, V}, {live, temporary, occupied(), capacity - occupied()}, op, r, reg,
                   reg ? hbm.address(reg->object, reg->vector) : 0, offset, words, butterflies);
     }
     void use(unsigned r, unsigned index, unsigned count, bool write) {
         auto &reg = regs.at(r);
-        if (!reg.valid || reg.vector != index / V || index % V + count > V || index + count > N)
+        if (!reg.valid || reg.vector != index / V || index % V + count > V ||
+            index + count > region_words(reg.object))
             fail("invalid register access");
         if (reg.first == none)
             reg.first = out.serial;
@@ -67,12 +75,14 @@ class VRF {
     }
 
 public:
-    VRF(Output &o, unsigned width, Word ntt, Regions backing, unsigned registers, unsigned temp)
-        : out(o), V(width), capacity(registers), temporary(temp), vectors((N + V - 1) / V),
-          slots(std::min(capacity, temporary + unsigned(backing.size()) * vectors)), id(ntt),
+    VRF(Output &o, unsigned width, Word ntt, Regions backing, unsigned registers, unsigned temp,
+        timing::CycleModel *model)
+        : out(o), cycles(model), V(width), capacity(registers), temporary(temp),
+          vectors(((interleaved ? 2 : 1) * N + V - 1) / V),
+          slots(std::min(capacity, temporary + logical_objects * ((N + V - 1) / V))), id(ntt),
           hbm(backing, V), regs(slots), values(std::size_t(slots - temporary) * V),
           resident(backing.size() * vectors, capacity), reuse(backing.size() * vectors) {
-        // No transform can hold more than all three arrays. Use low IDs first.
+        // Cap physical backing at the size of the transform. Use low IDs first.
         for (unsigned r = slots; r > temporary; --r)
             free_ids.push_back(r - 1);
     }
@@ -82,12 +92,13 @@ public:
         j = offset;
     }
 
+    bool paired() const { return interleaved && V >= 2; }
     bool contains(Object obj, unsigned index) const {
         return resident.at(key(unsigned(obj), index / V)) != capacity;
     }
     unsigned load(Object object, unsigned index, bool prefetch = false) {
         unsigned obj = unsigned(object);
-        if (obj >= object_count || index >= N)
+        if (obj >= object_count || index >= region_words(obj))
             fail("invalid HBM address");
         unsigned vec = index / V, k = key(obj, vec);
         if (resident[k] != capacity)
@@ -121,7 +132,7 @@ public:
 
     unsigned lookup(Object obj, unsigned index) const {
         auto r = resident.at(key(unsigned(obj), index / V));
-        if (r == capacity || index >= N)
+        if (r == capacity || index >= region_words(unsigned(obj)))
             fail("access before load");
         return r;
     }
