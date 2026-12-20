@@ -1,8 +1,0 @@
-{
-  "name": "global_prefetch",
-  "distance": 4,
-  "interval": 1,
-  "target": "all",
-  "stages": "all",
-  "cross_stage": true
-}

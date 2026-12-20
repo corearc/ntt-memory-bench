@@ -1,16 +1,10 @@
-# 研究版入口
+# HBM + VRF 执行路径
 
-在仓库根目录运行。独立版的编译和计时命令见 [workload/README.md](../workload/README.md)。
+从仓库根目录运行 `python3 run.py --N 128 --trace`。同一个 DIT 算法和驻留策略用于 `off`、`serial` 和 `pipeline` 三种模式。
 
-```sh
-python3 run.py --schedule baseline --hardware generic_cpu
-python3 run.py --schedule global_prefetch --hardware hbm_vrf_512mb --trace 1000
-python3 run.py --workload rns_ntt_n1024_l4 --schedule global_prefetch --native --stage-profile
-make test
-```
+1. [main.cpp](main.cpp) 读取参数。[rns.hpp](rns.hpp) 按 batch、component、limb 遍历，每次通过原始 [Workload::run_one](../workload/workload.hpp) 执行单个 NTT。[reference.hpp](reference.hpp) 用独立 DIF 校验每个输出系数。
+2. [ntt_kernel.hpp](../workload/ntt_kernel.hpp) 的 StepStream 按层遍历 block。[baseline.hpp](schedule/baseline.hpp) 安排每个向量块的读、蝶形计算与写回。[residency.hpp](schedule/residency.hpp) 决定何时从 HBM 加载和释放向量。
+3. [vrf.hpp](memory/vrf.hpp) 产生完整的访存事件。[周期模型](timing/README.md) 在截断 CSV 明细之前消费这些事件。独立 Harness 的宿主计时不参与周期模拟。
+4. [metrics.py](../visualization/metrics.py) 核对访存与周期统计，生成汇总并调用报告程序。为便于与旧版逐项比较，CSV 和 JSON 保留旧双表及预取字段，其值固定为零。
 
-- `experiment.cpp` 选择验证、计时或访存回放。`rns.hpp` 按 batch、component、limb 遍历，每个变换调用一次原始 `Workload::run_one`。`reference.hpp` 中的 DIF 只做数值校验。
-- [ntt_kernel.hpp](../workload/ntt_kernel.hpp) 定义 StepStream、全局预取、蝶形计算和计数器。`schedule/` 提供基线访问、可选的分层预取和 VRF 驻留策略。
-- `memory/` 负责 CPU 直接访存、缓存模拟、HBM 搬运和 VRF 管理。`statistics/` 记录事件。调度记录按 block 和向量组计数，CPU 回放按标量记录，HBM 按向量传输。调度层号从 1 开始，访存层号从 0 开始。
-
-独立版保留 x86 的 `rdtsc`。研究版在非 x86 平台构建时，仅在 `build/` 中替换不兼容的时钟函数，原始 Harness 文件保持不变。研究版 `--native` 按整批计时，`--stage-profile` 在层边界计时，两者都报告纳秒。回放事件按程序顺序编号，不提供硬件完成周期。
+独立版保留原始 Harness 的全局预取调度和计数器。研究版只执行无预取的 HBM + VRF 基线。非 x86 主机使用构建目录中的时钟适配文件，原始 Harness 源码保持不变。

@@ -51,7 +51,7 @@ class VRF {
     void use(unsigned r, unsigned index, unsigned count, bool write) {
         auto &reg = regs.at(r);
         if (!reg.valid || reg.vector != index / V || index % V + count > V ||
-            index + count > region_words(reg.object))
+            index + count > N)
             fail("invalid register access");
         if (reg.first == none)
             reg.first = out.serial;
@@ -75,11 +75,9 @@ class VRF {
     }
 
 public:
-    VRF(Output &o, unsigned width, Word ntt, Regions backing, unsigned registers, unsigned temp,
-        timing::CycleModel *model)
-        : out(o), cycles(model), V(width), capacity(registers), temporary(temp),
-          vectors(((interleaved ? 2 : 1) * N + V - 1) / V),
-          slots(std::min(capacity, temporary + logical_objects * ((N + V - 1) / V))), id(ntt),
+    VRF(const Config &cfg, Output &o, Word ntt, Regions backing, timing::CycleModel *model)
+        : out(o), cycles(model), V(cfg.V), capacity(cfg.capacity), temporary(cfg.temporary),
+          vectors(cfg.vectors()), slots(cfg.slots()), id(ntt),
           hbm(backing, V), regs(slots), values(std::size_t(slots - temporary) * V),
           resident(backing.size() * vectors, capacity), reuse(backing.size() * vectors) {
         // Cap physical backing at the size of the transform. Use low IDs first.
@@ -92,13 +90,9 @@ public:
         j = offset;
     }
 
-    bool paired() const { return interleaved && V >= 2; }
-    bool contains(Object obj, unsigned index) const {
-        return resident.at(key(unsigned(obj), index / V)) != capacity;
-    }
-    unsigned load(Object object, unsigned index, bool prefetch = false) {
+    unsigned load(Object object, unsigned index) {
         unsigned obj = unsigned(object);
-        if (obj >= object_count || index >= region_words(obj))
+        if (obj >= object_count || index >= N)
             fail("invalid HBM address");
         unsigned vec = index / V, k = key(obj, vec);
         if (resident[k] != capacity)
@@ -124,23 +118,25 @@ public:
         reg.load = out.serial;
         ++reuse[k].loads;
         ++stats.loads[obj];
-        if (prefetch)
-            ++stats.prefetched;
-        event(prefetch ? "PREFETCH" : "LOAD", r, 0, V);
+        event("LOAD", r, 0, V);
         return r;
     }
 
     unsigned lookup(Object obj, unsigned index) const {
         auto r = resident.at(key(unsigned(obj), index / V));
-        if (r == capacity || index >= region_words(unsigned(obj)))
+        if (r == capacity || index >= N)
             fail("access before load");
         return r;
     }
-    Region access(Object obj, unsigned index, unsigned count) {
+    const Word *read(Object obj, unsigned index, unsigned count) {
         auto r = lookup(obj, index);
         use(r, index, count, false);
-        auto ptr = lanes(r) + index % V;
-        return {ptr, hbm.writable(unsigned(obj)) ? ptr : nullptr, 0};
+        return lanes(r) + index % V;
+    }
+    Word *edit_coeff(unsigned index, unsigned count) {
+        auto r = lookup(Object::coeff, index);
+        use(r, index, count, false);
+        return lanes(r) + index % V;
     }
     void write(Object obj, unsigned index, unsigned count) {
         use(lookup(obj, index), index, count, true);
@@ -174,12 +170,16 @@ public:
         event("RELEASE", r);
     }
 
-    Counters end_stage() {
-        Counters result = stats;
+    void end_stage(const Config &cfg, unsigned s, const char *policy) {
+        if (stats.butterflies != N / 2 || stats.loads[coeff] != vectors ||
+            stats.stores != vectors || stats.reads != 3 * (N / 2) * sizeof(Word) ||
+            stats.writes != bytes)
+            fail("incomplete baseline stage");
+        out.stage(cfg, id, {s, 0}, V, occupied(), stats, policy);
+        if (cycles)
+            cycles->end_stage(id, s - 1, stats.butterflies);
         stats = {};
-        return result;
     }
-    unsigned occupancy() const { return occupied(); }
     void finish() {
         if (occupied() != temporary)
             fail("leaked register");

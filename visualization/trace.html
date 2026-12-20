@@ -46,7 +46,7 @@ const el = id => document.getElementById(id);
 const fmt = x => Number(x).toLocaleString("en-US");
 const n = 2 ** stages.length, width = totals.vector_bytes/8;
 const maxB = Math.max(...stages.map(s => +s.hbm_read_B + +s.hbm_write_B));
-el('shape').textContent = 'N = '+fmt(n)+'   ·   '+(totals.modmul||'shoup')+' / '+(totals.layout||'soa')+'   ·   V = '+width+'   ·   '+totals.register_count+' VR';
+el('shape').textContent = 'N = '+fmt(n)+'   ·   '+totals.modmul+' / '+totals.layout+'   ·   V = '+width+'   ·   '+totals.register_count+' VR';
 const timed = !!totals.cycles;
 el('intro').textContent = '第 1 次 NTT · 点击柱形选择 Stage，或输入全局 Step 编号。事件按逻辑顺序排列。占用含 '+totals.temporary_vr+' 个预留寄存器。'
   +(timed?'周期为 '+totals.cycles.mode+' 模拟值。发出和就绪分别对应首组发出、末组完成。首次使用指 LOAD 后第一次读取该向量。':'未模拟时钟。');
@@ -59,7 +59,7 @@ el('step').max=n-2;
 for(const s of stages){
   const button=document.createElement('button');
   const co=(+s.coeff_loads + +s.coeff_stores)*totals.vector_bytes;
-  const tw=(+s.root_loads + +s.shoup_loads + Number(s.twiddle_loads||0))*totals.vector_bytes;
+  const tw=Number(s.root_loads)*totals.vector_bytes;
   button.title='Stage '+s.stage+' · '+fmt(co+tw)+' B';
   button.innerHTML='S'+s.stage+'<div class="bar"><div class="tw" style="height:'+100*tw/maxB+'%"></div><div class="co" style="height:'+100*co/maxB+'%"></div></div><span class="metric">'+s.peak_vr+'</span>';
   button.onclick=()=>show(s.start);

@@ -70,9 +70,7 @@ def explicit_report(out, rows, w, totals, cycle_stages=None):
         "## 第一次 NTT 的分层统计",
         "",
         "packed 跨层复用常数向量，resident 在本层保留常数，stream 按 block 分段加载。LOAD 和 STORE 均按整向量计。",
-        ("Montgomery 单表搬运计入 Root LOAD。模数与模逆按共享标量处理，不计入向量流量。"
-         if w["modmul"] == "montgomery" else
-         "AoS 整对搬运计入 Twiddle LOAD，单独搬运的字段计入 Root 或 Shoup LOAD。"),
+        "Montgomery 单表搬运计入 Root LOAD。模数与模逆按共享标量处理，不计入向量流量。",
         "",
         "| Stage | half | blocks | 策略 | Coeff LOAD | Root LOAD | Shoup LOAD | Twiddle LOAD | Coeff STORE | VR 峰值 |",
         "|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|",

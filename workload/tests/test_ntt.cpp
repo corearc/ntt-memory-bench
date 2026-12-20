@@ -19,7 +19,7 @@ void check(bool ok, const char* what) {
 uint64_t mul(uint64_t x, uint64_t y) { return __uint128_t(x) * y % q; }
 
 void check_montgomery() {
-    static_assert(sizeof(ntt::LimbTables<C::N>::words) == ntt::tw_words * C::N * sizeof(uint64_t));
+    static_assert(sizeof(ntt::LimbTables<C::N>::words) == C::N * sizeof(uint64_t));
     for (uint64_t p : std::array<uint64_t, 4>{17, 97, q, (uint64_t(1) << 62) - 1}) {
         const uint64_t inv = ntt::inverse_mod_2_64(p);
         check(p * inv == 1, "wrong inverse modulo 2^64");

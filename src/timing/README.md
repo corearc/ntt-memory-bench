@@ -6,7 +6,7 @@ python3 run.py --cycles pipeline --N 128 --trace
 python3 run.py --cycles pipeline --trace 0
 ```
 
-仅支持 Montgomery DIT 的 baseline。默认参数在 [hbm_vrf_512mb.json](../../configs/hardware/hbm_vrf_512mb.json) 的 `timing` 中。复制配置后用 `--hardware 路径.json` 切换。省略 `--cycles` 时沿用原来的纯访存回放。
+仅支持 Montgomery DIT 的 baseline。默认参数在 [hbm_vrf_512mb.json](../../configs/hardware/hbm_vrf_512mb.json) 的 `timing` 中。复制配置后用 `--hardware 路径.json` 切换。默认运行 `pipeline`。使用 `--cycles off` 仅回放访存。
 
 ## 周期从哪里来
 

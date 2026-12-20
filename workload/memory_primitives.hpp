@@ -19,20 +19,13 @@ struct Chunk {
 };
 struct Operands {
     uint64_t *x, *y;
-    const uint64_t *w, *ratio;
+    const uint64_t *w;
 };
 
 namespace ntt {
 using Word = uint64_t;
 using Wide = __uint128_t;
-enum class Object : unsigned { coeff, root, shoup, twiddle };
-
-#ifdef NTT_SHOUP
-inline constexpr bool montgomery = false;
-#else
-inline constexpr bool montgomery = true;
-#endif
-inline constexpr unsigned tw_words = montgomery ? 1 : 2;
+enum class Object : unsigned { coeff, root };
 
 // Positive q^{-1} modulo 2^64. Each Newton iteration doubles the number
 // of correct low bits, starting with one bit for any odd modulus.
@@ -54,16 +47,6 @@ inline Word montgomery_mul(Word y, Word w_mont, Word q, Word q_inv) {
     return hi - correction + (hi < correction ? q : 0);
 }
 
-// One flat allocation, with no struct padding. The same mapping drives native
-// loads, software hints and simulated byte addresses.
-#ifdef NTT_TWIDDLE_AOS
-inline constexpr bool interleaved = true;
-#else
-inline constexpr bool interleaved = false;
-#endif
-inline constexpr unsigned tw_stride = interleaved ? 2 : 1;
-static_assert(!montgomery || !interleaved, "AoS requires Shoup multiplication");
-
 inline Word power(Word a, Word b, Word q) {
     Word v = 1;
     while (b) {
@@ -77,34 +60,25 @@ inline Word power(Word a, Word b, Word q) {
 
 template <std::size_t Size> struct alignas(128) LimbTables {
     Word q, psi, q_inv;
-    alignas(128) std::array<Word, tw_words * Size> words;
-
-    static constexpr unsigned offset(Object obj, unsigned k) {
-        return tw_stride * k + (obj == Object::shoup ? (interleaved ? 1 : Size) : 0);
-    }
-    const Word *at(Object obj, unsigned k) const { return words.data() + offset(obj, k); }
+    alignas(128) std::array<Word, Size> words;
 
     LimbTables(Word modulus, Word generator)
-        : q(modulus), psi(generator), q_inv(montgomery ? inverse_mod_2_64(q) : 0) {
+        : q(modulus), psi(generator), q_inv(inverse_mod_2_64(q)) {
         if (q < 3 || q >= (Word(1) << 62) || q % (2 * Size) != 1 || power(psi, Size, q) != q - 1)
             throw std::invalid_argument("invalid NTT modulus or root");
         // Incorporate the negacyclic twist into the stage roots.
-        const Word one = montgomery ? (Wide(1) << 64) % q : 1;
-        words[offset(Object::root, 0)] = one;
+        const Word one = (Wide(1) << 64) % q;
+        words[0] = one;
         for (unsigned half = 1; half < Size; half *= 2) {
             Word w = power(psi, Size / (2 * half), q);
             const Word omega = Wide(w) * w % q;
             // Keep omega ordinary so the recurrence preserves a single R factor.
-            if constexpr (montgomery)
-                w = Wide(w) * one % q;
+            w = Wide(w) * one % q;
             for (unsigned j = 0; j < half; ++j) {
-                words[offset(Object::root, half + j)] = w;
+                words[half + j] = w;
                 w = Wide(w) * omega % q;
             }
         }
-        if constexpr (!montgomery)
-            for (unsigned k = 0; k < Size; ++k)
-                words[offset(Object::shoup, k)] = (Wide(*at(Object::root, k)) << 64) / q;
     }
 };
 
@@ -135,37 +109,12 @@ template <std::size_t Size> void input(std::array<Word, Size> &a, Word state, Wo
     bit_reverse(a);
 }
 
-inline void cpu_prefetch(const Word *address) {
-    __builtin_prefetch(address, 0, 3);
-}
-
-// Global and filtered schedules use the same block and twiddle addresses.
-template <class Memory> void prefetch_operand_pair(Memory &m, StepDesc from, StepDesc sd) {
-    const unsigned lo = 2 * sd.half() * sd.block;
-    m.hint(from, sd, Object::coeff, lo);
-    m.hint(from, sd, Object::coeff, lo + sd.half());
-}
-
-template <class Memory>
-void prefetch_twiddle(Memory &m, StepDesc from, StepDesc sd, unsigned j, bool root = true,
-                      bool shoup = true) {
-    if (root)
-        m.hint(from, sd, Object::root, sd.half() + j);
-    if (!montgomery && shoup)
-        m.hint(from, sd, Object::shoup, sd.half() + j);
-}
-
-template <class Memory> void prefetch_stage_twiddle(Memory &m, StepDesc from, StepDesc sd) {
-    prefetch_twiddle(m, from, sd, 0);
-}
-
 // Default single-limb binding. Only the standalone specialization owns arrays.
 // Research runs pass their own binding to run_one, with no global active model.
 template <class Config> struct DirectPrimitives {
     static constexpr bool global_prefetch = true;
-    static constexpr bool trace = false;
     static constexpr bool time_steps = true;
-    static constexpr unsigned V = Config::V, D = Config::D, width = V;
+    static constexpr unsigned V = Config::V, D = Config::D;
     static constexpr Word q = 1152921504577486849ULL;
     struct Binding {
         static DirectPrimitives memory;
@@ -177,15 +126,12 @@ template <class Config> struct DirectPrimitives {
 
     void begin_stage(unsigned) {}
     void end_stage(unsigned) {}
-    void hint(StepDesc, StepDesc, Object obj, unsigned index) {
-        if (obj == Object::coeff)
-            cpu_prefetch(&coeff[index]);
-        else
-            cpu_prefetch(tables.at(obj, index));
+    void hint(Object obj, unsigned index) {
+        const Word *address = obj == Object::coeff ? &coeff[index] : &tables.words[index];
+        __builtin_prefetch(address, 0, 3);
     }
     Operands load_pair(Chunk c) {
-        return {&coeff[c.lo], &coeff[c.hi], tables.at(Object::root, c.tw),
-                montgomery ? nullptr : tables.at(Object::shoup, c.tw)};
+        return {&coeff[c.lo], &coeff[c.hi], &tables.words[c.tw]};
     }
     void store_pair(Chunk c, Operands pair) {
         // Preserve the standalone compiler barrier once per complete block.

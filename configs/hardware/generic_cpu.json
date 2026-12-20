@@ -1,9 +1,0 @@
-{
-  "name": "generic_cpu",
-  "coeff_base": 0,
-  "table_base": "auto",
-  "levels": [
-    {"capacity": 32768, "line_size": 64, "ways": 8, "prefetch": "none"},
-    {"capacity": 1048576, "line_size": 64, "ways": 8, "prefetch": "none"}
-  ]
-}
