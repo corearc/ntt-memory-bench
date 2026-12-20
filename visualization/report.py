@@ -1,113 +1,91 @@
-"""Report explicit memory statistics independently of the C++ executable."""
+"""Write the two-section plain-text report and optional trace viewer."""
 
 from .trace import trace_view
 
 
-def cycle_report(c, stages):
-    print(f"simulated {c['mode']} total={c['total_cycles']:,} cycles "
-          f"load_wait={c['memory_stall_cycles']:,} cycles "
-          f"compute_busy={c['compute_utilization']:.2%} HBM_bus_busy={c['hbm_utilization']:.2%}")
-    lines = [
-        "",
-        "## 模拟周期",
-        "",
-        f"模式 `{c['mode']}`，假设频率 {c['clock_frequency_mhz']} MHz。"
-        f"共 **{c['total_cycles']:,} cycles**，折合 {c['simulated_ns'] / 1000:,.3f} µs。"
-        "结果来自硬件配置和调度假设，不代表实测性能。",
-        "",
-        f"Prologue {c['prologue_cycles']:,}，Mainloop {c['mainloop_cycles']:,}，Epilogue {c['epilogue_cycles']:,} cycles。"
-        "每层等待写回完成，最后一层的排空时间单列为 Epilogue。",
-        f"等待 Load 共 {c['memory_stall_cycles']:,} cycles，峰值在途请求 {c['peak_outstanding']} 个。"
-        f"计算流水线占用 {c['compute_utilization']:.2%}，发射组内有效 lane 比例 {c['lane_utilization']:.2%}，"
-        f"HBM 总线占用 {c['hbm_utilization']:.2%}。",
-        f"计算与 VRF 端口重叠 {c['vrf_compute_overlap_cycles']:,} cycles，"
-        f"与 HBM 总线重叠 {c['overlap_cycles']:,} cycles，与 HBM 请求在途重叠 {c['inflight_overlap_cycles']:,} cycles。",
-        "",
-        "### 第一次 NTT 的周期明细",
-        "",
-        "| Stage | 总周期 | 等待 Load | 等待 Store | 读端口额外周期 | 计算占用 | HBM 总线占用 | 有效 lane |",
-        "|---:|---:|---:|---:|---:|---:|---:|---:|",
-    ]
-    for r in stages:
-        if r["ntt"]:
-            break
-        lines.append(f"| {r['stage']} | {r['total_cycles']:,} | {r['memory_stall_cycles']:,} | "
-                     f"{r['store_wait_cycles']:,} | {r['read_port_stall_cycles']:,} | "
-                     f"{r['compute_busy_cycles']:,} | {r['hbm_busy_cycles']:,} | {r['lane_utilization']:.1%} |")
-    lines += ["", "[周期汇总](cycle_summary.csv) · [各层周期](stage_cycles.csv) · "
-              "[硬件参数](model-config.json) · [指标定义](source/src/timing/README.md)"]
-    return lines
+def size(n):
+    if n >= 2**20:
+        return f"{n / 2**20:,.2f} MiB"
+    if n >= 1024:
+        return f"{n // 1024:,} KiB" if n % 1024 == 0 else f"{n / 1024:,.2f} KiB"
+    return f"{n:,} B"
 
 
-def explicit_report(out, rows, w, totals, cycle_stages=None):
-    log = w["N"].bit_length() - 1
-    count = totals["ntt_count"]
-    vector_bytes = totals["vector_bytes"]
-    width = vector_bytes // 8
-    temp = totals["temporary_vr"]
-    peak = totals["peak_vr"]
-    capacity = totals["register_count"]
-    total_bytes = totals["hbm_total_B"]
-    lines = [
-        "# DIT NTT · HBM + VRF",
-        "",
-        f"N={w['N']}，模乘 {w['modmul']}，布局 {w['layout']}，共 {count:,} 次 NTT，已按自然序逐项校验 HBM 输出。",
-        f"每个向量 {width} 个 64 位元素，搬运粒度 {vector_bytes} B。无 Cache 和自动溢写。提前加载 {totals['prefetch_issued']:,} 个向量。",
-        f"VRF 峰值 {peak}/{capacity} 个寄存器，含固定预留的 {temp} 个临时寄存器。",
-        f"共 {totals['events']:,} 个逻辑事件，详细记录前 {totals['traced_events']:,} 个。所有汇总始终覆盖完整执行。",
-        "",
-        "| 数据路径 | 读 B | 写 B | 总计 B |",
-        "|---|---:|---:|---:|",
-        f"| HBM | {totals['hbm_read_B']:,} | {totals['hbm_write_B']:,} | {total_bytes:,} |",
-        f"| 计算单元访问 VRF 有效元素 | {totals['vrf_read_B']:,} | {totals['vrf_write_B']:,} | {totals['vrf_read_B'] + totals['vrf_write_B']:,} |",
-    ]
-    if cycle_stages:
-        lines += cycle_report(totals["cycles"], cycle_stages)
-        if totals["traced_events"]:
-            lines.append("[逐事件模拟时间线](memory_timeline.csv) · [每组蝶形流水线](group_timeline.csv)")
-    lines += [
-        "",
-        "## 第一次 NTT 的分层统计",
-        "",
-        "packed 跨层复用常数向量，resident 在本层保留常数，stream 按 block 分段加载。LOAD 和 STORE 均按整向量计。",
-        "Montgomery 单表搬运计入 Root LOAD。模数与模逆按共享标量处理，不计入向量流量。",
-        "",
-        "| Stage | half | blocks | 策略 | Coeff LOAD | Root LOAD | Shoup LOAD | Twiddle LOAD | Coeff STORE | VR 峰值 |",
-        "|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|",
-    ]
-    for row in rows[:log]:
-        lines.append(
-            "| "
-            + " | ".join(
-                row[k]
-                for k in (
-                    "stage",
-                    "half",
-                    "blocks",
-                    "twiddle_policy",
-                    "coeff_loads",
-                    "root_loads",
-                    "shoup_loads",
-                    "twiddle_loads",
-                    "coeff_stores",
-                    "peak_vr",
-                )
-            )
-            + " |"
-        )
-    lines += [
-        "",
-        "[分层明细](stages.csv) · [寄存器生命周期](vrf_lifetime.csv) · [向量复用](reuse.csv)",
-    ]
+def duration(ns):
+    if ns >= 1_000_000:
+        return f"{ns / 1_000_000:,.3f} ms"
+    if ns >= 1000:
+        return f"{ns / 1000:,.3f} us"
+    return f"{ns:,.3f} ns"
+
+
+def summary(totals):
+    c = totals.get("cycles")
+    butterflies = totals["butterflies"]
+    yield "Verified Outputs", f"{totals['verified_coefficients']:,} coefficients (PASS)"
+    yield "Total Butterflies", f"{butterflies:,}"
+    if c:
+        cycles = c["total_cycles"]
+        yield "Total Cycles", f"{cycles:,}"
+        yield "Simulated Time", duration(c["simulated_ns"])
+        yield "Cycles / Butterfly", f"{cycles / butterflies:,.2f}"
+    yield "HBM Traffic", size(totals["hbm_total_B"])
+    yield "VRF Traffic", size(totals["vrf_read_B"] + totals["vrf_write_B"])
+    yield "Peak VRF Usage", size(totals["peak_occupancy_B"])
+    if c:
+        yield "Compute Utilization", f"{c['compute_utilization']:.2%}"
+        yield "Memory Stall Ratio", f"{c['memory_stall_cycles'] / cycles:.2%}"
+
+
+def configuration(w, g, totals):
+    c = totals.get("cycles")
+    yield "Algorithm", f"Radix-2 DIT NTT, {w['modmul'].title()} multiplication"
+    yield "Cycle Model", c["mode"].title() if c else "Off (memory only)"
+    yield "Prefetch", "On" if totals["prefetch_issued"] else "Off"
+    yield "Workload", "  ".join(f"{key}={w[key]:,}" for key in "NLCB")
+    yield "Stages per NTT", w["N"].bit_length() - 1
+    yield "Total Steps", f"{totals['steps']:,}"
+    yield "Element Width", f"{g['element_bits']} bits"
+    yield "HBM Transfer Size", size(totals["vector_bytes"])
+    yield "VRF Capacity", size(totals["capacity_B"])
+    yield "Vector Length", f"{g['vrf']['vector_length']:,} elements"
+    if not c:
+        return
+
+    timing = g["timing"]
+    h, v, unit = timing["hbm"], timing["vrf"], timing["compute"]
+    yield "Clock Frequency", f"{c['clock_frequency_mhz']:,} MHz"
+    yield "HBM Bandwidth", f"{h['shared_bandwidth_bytes_per_cycle']:,} B/cycle (shared)"
+    yield "HBM Max Outstanding", h["max_outstanding"]
+    yield "HBM Latency (cycles)", f"Load {h['load_latency_cycles']}, store {h['store_latency_cycles']}"
+    yield "VRF Ports", f"{v['read_ports']} read, {v['write_ports']} write, {v['port_width_bytes']} B/port"
+    yield "VRF Latency (cycles)", f"Read {v['read_latency_cycles']}, write {v['write_latency_cycles']}"
+    yield "VRF II (cycles)", f"Read {v['read_ii_cycles']}, write {v['write_ii_cycles']}"
+    mul = unit["montgomery_mul_latency_cycles"]
+    add = unit["modular_add_latency_cycles"]
+    sub = unit["modular_sub_latency_cycles"]
+    yield "Compute Lanes", unit["lanes"]
+    yield "Operation Latency (cycles)", f"Multiply {mul}, add {add}, subtract {sub}"
+    yield "Butterfly (cycles)", f"Latency {mul + max(add, sub)}, II {unit['butterfly_ii_cycles']}"
+
+
+def explicit_report(out, rows, w, g, totals):
+    lines = ["Summary"]
+    lines.extend(f"  {key:<28}{value}" for key, value in summary(totals))
+    lines.extend(["", "Configuration"])
+    lines.extend(f"  {key:<28}{value}" for key, value in configuration(w, g, totals))
+    (out / "report.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
     if totals["traced_events"]:
-        trace_view(out, rows[:log], totals)
-        lines.append(
-            "[第一组 NTT 交互查看器](trace.html) · [访存事件](events.csv) · [逐事件占用](vrf_occupancy.csv)"
-        )
-    (out / "report.md").write_text("\n".join(lines) + "\n")
-    print(f"verified {count} x {w['N']} HBM outputs against twist + DIF")
+        trace_view(out, rows[:w["N"].bit_length() - 1], totals)
+    if "cycles" in totals:
+        c = totals["cycles"]
+        print(f"simulated {c['mode']} total={c['total_cycles']:,} cycles "
+              f"load_wait={c['memory_stall_cycles']:,} cycles "
+              f"compute_busy={c['compute_utilization']:.2%} HBM_bus_busy={c['hbm_utilization']:.2%}")
+    print(f"verified {totals['ntt_count']} x {w['N']} HBM outputs against twist + DIF")
     print(
         f"HBM read={totals['hbm_read_B']} B write={totals['hbm_write_B']} B "
-        f"total={total_bytes / 2**20:.6f} MiB peak_vr={peak}/{capacity} "
+        f"total={totals['hbm_total_B'] / 2**20:.6f} MiB peak_vr={totals['peak_vr']}/{totals['register_count']} "
         f"traced_events={totals['traced_events']}/{totals['events']}"
     )

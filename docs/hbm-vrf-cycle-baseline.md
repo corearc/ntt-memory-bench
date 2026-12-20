@@ -85,6 +85,6 @@ python3 run.py --cycles serial --trace 0
 python3 run.py --cycles pipeline --trace 1000
 ```
 
-在输出目录打开 `report.md` 查看汇总，或用 `trace.html` 逐步查看事件。复核 128 点示例时，查看两次运行的 `stage_cycles.csv`，Stage 6 的 `total_cycles` 分别为 1,128 和 430。若要核对流水线时间线，先从 `stage_cycles.csv` 读取 Stage 6 的起点 3,884，再从 `memory_timeline.csv` 找到最后一次 Store 的完成时间 4,314，两者相减即为 430 周期。`--trace` 的记录上限只影响明细，汇总始终覆盖全部事件。
+在输出目录打开 `report.txt` 查看汇总和配置，或用 `trace.html` 逐步查看事件。复核 128 点示例时，查看两次运行的 `stage_cycles.csv`，Stage 6 的 `total_cycles` 分别为 1,128 和 430。若要核对流水线时间线，先从 `stage_cycles.csv` 读取 Stage 6 的起点 3,884，再从 `memory_timeline.csv` 找到最后一次 Store 的完成时间 4,314，两者相减即为 430 周期。`--trace` 的记录上限只影响明细，汇总始终覆盖全部事件。
 
 参数见[硬件配置](../configs/hardware/hbm_vrf_512mb.json)中的 `timing`，各项统计的定义见[周期模型说明](../src/timing/README.md)。

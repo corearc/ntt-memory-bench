@@ -138,16 +138,15 @@ def cycle_totals(out, traffic, g, mode):
         vrf_utilization=t["vrf_busy_cycles"] / elapsed,
     )
     table(out / "cycle_summary.csv", [t])
-    return t, rows
+    return t
 
 
 def summarize(out, w, g, mode, trace):
     with (out / "stages.csv").open() as f:
         rows = list(csv.DictReader(f))
     totals = explicit_totals(rows, w, g, trace, w["L"] * w["C"] * w["B"])
-    stages = None
     if mode != "off":
-        totals["cycles"], stages = cycle_totals(out, rows, g, mode)
+        totals["cycles"] = cycle_totals(out, rows, g, mode)
     dump(out / "summary.json", totals)
     dump(out / "model.json", {"A": totals})  # Baseline export for existing analysis scripts.
-    explicit_report(out, rows, w, totals, stages)
+    explicit_report(out, rows, w, g, totals)

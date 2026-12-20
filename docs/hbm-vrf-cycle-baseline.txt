@@ -167,7 +167,7 @@ Compare the default 65,536-point runs.
   python3 run.py --cycles serial --trace 0
   python3 run.py --cycles pipeline --trace 1000
 
-Open report.md in each output directory for a summary. When tracing is
+Open report.txt in each output directory for the summary and configuration. When tracing is
 enabled, open trace.html to inspect individual events. The trace limit
 controls the number of detail rows saved. Totals cover the full run.
 

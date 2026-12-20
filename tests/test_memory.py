@@ -28,6 +28,15 @@ class MemoryTests(Benchmark):
         self.assertEqual([int(r["root_loads"]) for r in rows(out / "stages.csv")],
                          [1] + [0] * 5 + [1 << i for i in range(10)])
 
+    def test_memory_only_report(self):
+        out = self.bench("--N", "2", "--trace", "0", width=4)
+        report = (out / "report.txt").read_text()
+        self.assertIn("Off (memory only)", report)
+        self.assertIn("4 elements", report)
+        self.assertNotIn("Simulated Time", report)
+        self.assertNotIn("Total Cycles", report)
+        self.assertNotIn("Clock Frequency", report)
+
     def test_trace_state_machine(self):
         out = self.bench("--N", "32", "--trace", width=4, registers=6)
         events = rows(out / "events.csv")

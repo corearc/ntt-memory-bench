@@ -28,6 +28,6 @@ python3 run.py --workload rns_ntt --N 1024 --L 4 --C 2 --B 2
 make test
 ```
 
-在终端输出的结果目录中打开 `report.md`。有事件明细时可打开 `trace.html` 查看每个 Step。默认单次 NTT 记录全部事件，多次 NTT 只输出统计。使用 `--trace K` 记录前 K 个事件，`--trace` 记录全部，`--trace 0` 关闭事件明细。汇总始终覆盖完整执行。
+在终端输出的结果目录中打开 `report.txt` 查看汇总和配置。有事件明细时可打开 `trace.html` 查看每个 Step。默认单次 NTT 记录全部事件，多次 NTT 只输出统计。使用 `--trace K` 记录前 K 个事件，`--trace` 记录全部，`--trace 0` 关闭事件明细。汇总始终覆盖完整执行。
 
 [硬件参数](configs/hardware/hbm_vrf_512mb.json) 和 [工作负载](configs/workload/single_ntt.json) 可复制后分别用 `--hardware`、`--workload` 指定 JSON 路径。参见[周期示例](docs/hbm-vrf-cycle-baseline.md)和[独立 Harness 的运行方法](workload/README.md)。

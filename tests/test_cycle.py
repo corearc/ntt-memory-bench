@@ -89,6 +89,11 @@ class CycleTests(Benchmark):
         out = self.named(str(custom), *args, "--trace", "0")
         self.assertFalse((out / "memory_timeline.csv").exists())
         self.assertFalse((out / "group_timeline.csv").exists())
+        report = (out / "report.txt").read_text()
+        self.assertIn("500 MHz", report)
+        self.assertIn("Load 200, store 300", report)
+        self.assertIn("N=16  L=2  C=1  B=1", report)
+        self.assertIn("Latency 8, II 5", report)
         stats = read(out / "summary.json")["cycles"]
         self.assertEqual(stats["epilogue_cycles"], 600)
         self.assertEqual(stats["peak_outstanding"], 1)
@@ -104,6 +109,13 @@ class CycleTests(Benchmark):
 
     def test_cycle_baseline_regression(self):
         out = self.run_bench("--trace", "10")
+        self.assertFalse((out / "report.md").exists())
+        lines = (out / "report.txt").read_text().splitlines()
+        self.assertEqual([s for s in lines if s and not s.startswith("  ")], ["Summary", "Configuration"])
+        fields = [" ".join(line.split()) for line in lines]
+        self.assertIn("Total Cycles 2,569,280", fields)
+        self.assertIn("HBM Traffic 16.50 MiB", fields)
+        self.assertIn("Memory Stall Ratio 90.39%", fields)
         t = read(out / "summary.json")
         self.assertEqual(t["hbm_total_B"], 17301504)
         self.assertEqual(t["events"], 486400)
